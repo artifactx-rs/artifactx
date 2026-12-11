@@ -10,6 +10,10 @@ readme = "README.md"
 keywords = ["apt", "yum", "repository", "deb", "rpm"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 
+[features]
+default = []
+console = ["dep:include_dir"]
+
 [[bin]]
 name = "arx"
 path = "src/main.rs"
@@ -65,7 +69,7 @@ walkdir.workspace = true
 sha2.workspace = true
 hex.workspace = true
 hmac = "0.12"
-include_dir = "0.7"
+include_dir = { version = "0.7", optional = true }
 chrono.workspace = true
 xz2.workspace = true
 

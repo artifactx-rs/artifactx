@@ -15,7 +15,7 @@
 <h3 align="center">Build Once. Package Once. Publish Everywhere.</h3>
 
 <p align="center">
-  Build source with <code>arx dep</code>, package it with <code>arx pack</code>, sign and publish repository metadata with <code>arx publish</code>, then serve apt/dnf, a REST API, and the <code>/ui</code> console with <code>arx serve</code> — one static Rust binary instead of Nexus + aptly + nfpm + signing scripts.
+  Build source with <code>arx dep</code>, package it with <code>arx pack</code>, sign and publish repository metadata with <code>arx publish</code>, then serve apt/dnf, a REST API, and the optional <code>/ui</code> console with <code>arx serve</code> — one static Rust binary instead of Nexus + aptly + nfpm + signing scripts.
 </p>
 
 ## Quickstart (30 seconds)
@@ -35,9 +35,11 @@ arx add ./dist --root ./repo
 # 3. Sign and publish apt/yum metadata
 arx publish --root ./repo
 
-# 4. Serve locally; open http://127.0.0.1:8080/ui
+# 4. Serve locally; with `--features console`, open http://127.0.0.1:8080/ui
 arx serve --root ./repo
 ```
+
+The embedded `/ui` console is optional; build or install with `--features console` to include it.
 
 For package files you already have, skip `arx dep build` and point `arx add` at their directory. For source builds, `arx dep` detects six ecosystem families—Rust/Cargo, Go, Node/TypeScript, Python, C/C++, and JVM (Maven/Gradle)—and builds in a container by default.
 
@@ -87,7 +89,7 @@ To serve other machines, configure `--addr 0.0.0.0:8080` for a LAN trial or put 
 | An existing apt/yum repository | `arx import` | Migrate selected packages and republish metadata under your key. |
 | Existing `.deb` / `.rpm` files or a CI drop | `arx add` / `arx publish-dir` | Add package files, or ingest a directory with no-op detection and optional cutover. |
 | Packages ready for clients | `arx publish` | Generate and sign apt/yum metadata; optionally export and switch live symlinks. |
-| A repository to expose | `arx serve` | Serve apt/dnf, REST API, `/ui` console, and `/metrics` from one process. |
+| A repository to expose | `arx serve` | Serve apt/dnf, REST API, optional `/ui` console (`--features console`), and `/metrics` from one process. |
 
 ## How it works
 
@@ -101,7 +103,7 @@ To serve other machines, configure `--addr 0.0.0.0:8080` for a LAN trial or put 
 
 - **Source to package:** container-based `arx dep` detection and builds across six ecosystem families; `arx pack` produces native packages and Nix/Guix definitions.
 - **Signed repository metadata:** apt `InRelease` / `Release.gpg` and yum `repomd.xml.asc` use your repository key.
-- **Static or live hosting:** serve apt/dnf, REST API, `/ui`, and Prometheus `/metrics`, or publish the generated files to static hosting.
+- **Static or live hosting:** serve apt/dnf, REST API, optional `/ui` (`--features console`), and Prometheus `/metrics`, or publish the generated files to static hosting.
 - **Safe operations:** staged publish, atomic live cutover, history, rollback, version-aware retention, and bounded imports.
 - **One inspectable repository:** ordinary files and directories, no database or always-on daemon required.
 
@@ -117,7 +119,7 @@ To serve other machines, configure `--addr 0.0.0.0:8080` for a LAN trial or put 
 | `arx add` | Add package files or directories to the repository pool. |
 | `arx publish` | Generate and sign apt/yum metadata, optionally export and cut over live paths. |
 | `arx publish-dir` | Ingest package drops, publish, and optionally switch live symlinks. |
-| `arx serve` | Serve packages, REST API, `/ui`, and `/metrics`. |
+| `arx serve` | Serve packages, REST API, optional `/ui` (`--features console`), and `/metrics`. |
 | `arx push` | Upload packages to a remote `arx serve`. |
 | `arx promote` | Move packages between staging/production components or repositories. |
 | `arx rm` / `arx gc` | Yank packages or prune old versions with version-aware retention. |

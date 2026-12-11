@@ -4,6 +4,7 @@ mod cache;
 mod cli;
 mod compose;
 mod config;
+#[cfg(feature = "console")]
 mod console;
 mod createrepo_rs;
 mod cutover;
