@@ -67,7 +67,8 @@ pub fn analyze_source(root: &Path, override_system: Option<BuildSystem>) -> Resu
         BuildSystem::CMake | BuildSystem::Make | BuildSystem::Autotools | BuildSystem::Meson => {
             "debian:stable"
         }
-        BuildSystem::Maven | BuildSystem::Gradle => "eclipse-temurin:latest",
+        BuildSystem::Maven => "maven:3.9-eclipse-temurin-21",
+        BuildSystem::Gradle => "gradle:8-jdk21",
         BuildSystem::Custom => "debian:stable",
     };
     let mut report = AnalysisReport {
@@ -122,7 +123,11 @@ pub fn analyze_source(root: &Path, override_system: Option<BuildSystem>) -> Resu
                 .flatten()
                 .filter_map(|x| x.as_str().map(str::to_owned))
                 .collect();
-            report.inferred_commands = vec!["python -m build".into()];
+            report.inferred_commands = vec![
+                "python -m build --version >/dev/null 2>&1 || python -m pip install --quiet build"
+                    .into(),
+                "python -m build".into(),
+            ];
             report.inferred_outputs = vec!["dist/*".into()];
         } else {
             let v: serde_json::Value = serde_json::from_str(&text)?;
@@ -210,15 +215,27 @@ pub fn analyze_source(root: &Path, override_system: Option<BuildSystem>) -> Resu
             }
             buf.clear();
         }
-        report.inferred_commands = vec!["mvn -B package".into()];
-        report.inferred_outputs = vec!["target/*.jar".into()];
+        let command = if root.join("mvnw").is_file() {
+            "./mvnw -B -DskipTests package"
+        } else {
+            "mvn -B -DskipTests package"
+        };
+        report.inferred_commands = vec![command.into()];
+        report.inferred_outputs = vec!["target/*.jar".into(), "*/target/*.jar".into()];
     } else {
         let (cmd, out) = match system {
             BuildSystem::CMake => ("cmake -B build -DCMAKE_BUILD_TYPE=Release", "build/*.so*"),
             BuildSystem::Meson => ("", ""),
             BuildSystem::Autotools => ("", ""),
             BuildSystem::Make => ("", ""),
-            BuildSystem::Gradle => ("./gradlew build", "build/libs/*"),
+            BuildSystem::Gradle => (
+                if root.join("gradlew").is_file() {
+                    "./gradlew build -x test"
+                } else {
+                    "gradle build -x test"
+                },
+                "build/libs/*.jar",
+            ),
             _ => ("", ""),
         };
         report.inferred_commands = if cmd.is_empty() {
@@ -287,6 +304,9 @@ pub fn analyze_source(root: &Path, override_system: Option<BuildSystem>) -> Resu
         }
         if !out.is_empty() {
             report.inferred_outputs = vec![out.into()];
+        }
+        if system == BuildSystem::Gradle {
+            report.inferred_outputs.push("*/build/libs/*.jar".into());
         }
         if system == BuildSystem::CMake {
             report.inferred_outputs.extend([
@@ -1079,6 +1099,59 @@ mod tests {
                 "lockfile {lockfile}"
             );
         }
+    }
+
+    #[test]
+    fn python_build_installs_build_module_when_missing() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("pyproject.toml"),
+            "[project]\nname='demo'\nversion='1.0'\n",
+        )
+        .unwrap();
+
+        let report = analyze_source(root.path(), None).unwrap();
+
+        assert_eq!(
+            report.inferred_commands,
+            [
+                "python -m build --version >/dev/null 2>&1 || python -m pip install --quiet build",
+                "python -m build"
+            ]
+        );
+    }
+
+    #[test]
+    fn maven_uses_toolchain_image_wrapper_and_root_or_nested_jar_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("pom.xml"), "<project></project>").unwrap();
+
+        let report = analyze_source(root.path(), None).unwrap();
+        assert_eq!(report.image, "maven:3.9-eclipse-temurin-21");
+        assert_eq!(report.inferred_commands, ["mvn -B -DskipTests package"]);
+        assert_eq!(report.inferred_outputs, ["target/*.jar", "*/target/*.jar"]);
+
+        fs::write(root.path().join("mvnw"), "#!/bin/sh\n").unwrap();
+        let report = analyze_source(root.path(), None).unwrap();
+        assert_eq!(report.inferred_commands, ["./mvnw -B -DskipTests package"]);
+    }
+
+    #[test]
+    fn gradle_uses_toolchain_image_wrapper_and_root_or_nested_jar_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join("build.gradle"), "plugins {}\n").unwrap();
+
+        let report = analyze_source(root.path(), None).unwrap();
+        assert_eq!(report.image, "gradle:8-jdk21");
+        assert_eq!(report.inferred_commands, ["gradle build -x test"]);
+        assert_eq!(
+            report.inferred_outputs,
+            ["build/libs/*.jar", "*/build/libs/*.jar"]
+        );
+
+        fs::write(root.path().join("gradlew"), "#!/bin/sh\n").unwrap();
+        let report = analyze_source(root.path(), None).unwrap();
+        assert_eq!(report.inferred_commands, ["./gradlew build -x test"]);
     }
 
     #[test]
