@@ -3,22 +3,22 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ArtifactX — publish apt/yum repos from one static binary</title>
-  <meta name="description" content="ArtifactX imports or builds Linux packages, signs apt and yum repository metadata, then publishes static files you can host on GitHub Pages, S3, nginx, or arx serve.">
+  <title>ArtifactX — build, pack, sign, and serve Linux repos</title>
+  <meta name="description" content="Build source with arx dep, package with arx pack, sign and publish apt/yum metadata, and serve repositories, REST API, and /ui from one static Rust binary.">
   <meta name="robots" content="index,follow">
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="canonical" href="__REPO_URL__/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="__REPO_URL__/">
-  <meta property="og:title" content="ArtifactX — publish apt/yum repos from one static binary">
-  <meta property="og:description" content="Import existing apt/yum packages or build new ones, sign the metadata under your own key, and host the result anywhere static files work.">
+  <meta property="og:title" content="ArtifactX — build, pack, sign, and serve Linux repos">
+  <meta property="og:description" content="Build source, package payloads, sign repository metadata, and serve apt/dnf plus a REST API and /ui console from one static Rust binary.">
   <meta property="og:image" content="__REPO_URL__/assets/og.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:site_name" content="ArtifactX">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:title" content="ArtifactX — publish apt/yum repos from one static binary">
-  <meta name="twitter:description" content="One Rust binary to import, pack, sign, publish, serve, promote, prune, and roll back Linux package repositories.">
+  <meta name="twitter:title" content="ArtifactX — build, pack, sign, and serve Linux repos">
+  <meta name="twitter:description" content="One Rust binary to build source, package payloads, sign metadata, publish, and serve Linux package repositories with a REST API and /ui console.">
   <meta name="twitter:image" content="__REPO_URL__/assets/og.jpg">
   <script type="application/ld+json">
   {
@@ -28,7 +28,7 @@
     "alternateName": "arx",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS",
-    "description": "ArtifactX imports or builds Linux packages, creates signed apt and yum repositories, then publishes static files you can host anywhere.",
+    "description": "ArtifactX builds source, packages payloads, creates signed apt and yum repositories, then publishes static files or serves them with a REST API and browser console.",
     "url": "__REPO_URL__/",
     "codeRepository": "https://github.com/__REPOSITORY__",
     "programmingLanguage": "Rust",
@@ -335,9 +335,9 @@
   <header class="hero wrap pos">
     <div class="hero-grid">
       <div>
-        <span class="eyebrow">Live signed repo</span>
-        <h1>Ship apt and yum repos from a <em>directory</em>.</h1>
-        <p class="lead">Import the packages you already publish, or build new ones. ArtifactX signs the metadata under your key and writes plain static files — host them anywhere, or serve them with the same binary.</p>
+        <span class="eyebrow">Build once. Publish everywhere.</span>
+        <h1>Build, pack, sign, and serve Linux repos from one <em>static binary</em>.</h1>
+        <p class="lead">Build source with <code>arx dep</code>, package with <code>arx pack</code>, sign and publish apt/yum metadata, then serve clients, a REST API, and the <code>/ui</code> console — or host the same static files anywhere.</p>
         <div class="cta">
           <a class="btn primary" href="#install">Install arx</a>
           <a class="btn" href="https://github.com/__REPOSITORY__/blob/main/README.md">Read the README</a>
@@ -352,24 +352,25 @@
   <main class="wrap pos">
     <section id="install">
       <div class="sect-head">
-        <h2>Five minutes to a signed repo</h2>
-        <p>One binary, no daemon state, no database. The repository is a directory you can inspect, back up, move, and rebuild.</p>
+        <h2>Quickstart</h2>
+        <p>Initialize a repository, build source or add existing packages, publish signed metadata, then open the local console.</p>
       </div>
       <div class="term" style="margin-top:26px">
         <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="label">quickstart</span></div>
         <pre><span class="c"># install</span>
 curl -fsSL __REPO_URL__/install.sh | sh
 
-<span class="c"># create a repo and a signing key</span>
+<span class="c"># 1. create a repo and signing key</span>
 arx init ./repo
 
-<span class="c"># add the packages your build already produced</span>
-arx add dist --root ./repo
+<span class="c"># 2. build source into packages, or add packages you already have</span>
+arx dep build ./myapp --out ./dist --pack --format deb,rpm
+arx add ./dist --root ./repo
 
-<span class="c"># sign and index apt + yum metadata</span>
+<span class="c"># 3. sign and publish apt + yum metadata</span>
 arx publish --root ./repo
 
-<span class="c"># serve it on 127.0.0.1:8080</span>
+<span class="c"># 4. serve it, then open http://127.0.0.1:8080/ui</span>
 arx serve --root ./repo</pre>
       </div>
     </section>
@@ -415,50 +416,57 @@ EOF</pre>
 
     <section id="paths">
       <div class="sect-head">
-        <h2>Pick the path you already have</h2>
-        <p>Every entry point ends at the same place: signed metadata and a directory of static files.</p>
+        <h2>Pick your path</h2>
+        <p>Build source, package payloads, migrate a repository, or publish what you already have.</p>
       </div>
       <div class="cards">
         <article class="card">
-          <span class="tag">Import</span>
+          <span class="tag">Build · arx dep</span>
+          <h3>Build source in a container</h3>
+          <p>Statically detect and analyze six ecosystem families: Rust/Cargo, Go, Node/TypeScript, Python, C/C++, and JVM Maven/Gradle. Container builds are the default.</p>
+          <pre>arx dep analyze . --json
+arx dep build . --out ./dist</pre>
+        </article>
+        <article class="card">
+          <span class="tag">Pack · arx pack</span>
+          <h3>Package a built payload</h3>
+          <p>Build `.deb`, `.rpm`, `.apk`, and Arch `.pkg.tar.zst` packages. Optional Nix and Guix output definitions use the same manifest input.</p>
+          <pre>arx pack ./arx-pack.toml \
+  --out ./packages</pre>
+        </article>
+        <article class="card">
+          <span class="tag">Import · arx import</span>
           <h3>Migrate an existing repo</h3>
-          <p>Read apt <code>Packages.gz</code> or yum <code>repodata</code>, copy the payloads you select, then republish under your own key. Bounded by <code>--match-name</code>, <code>--arch</code>, and <code>--limit</code>.</p>
+          <p>Read apt package indexes or yum `repodata`, copy selected payloads, then sign fresh metadata under your own key. Bound imports with a name, architecture, or limit.</p>
           <pre>arx import https://repo.example.com \
   --apt --dist stable \
   --match-name myapp --limit 20 \
   --root ./repo</pre>
         </article>
         <article class="card">
-          <span class="tag">Add</span>
-          <h3>Index what you already built</h3>
-          <p>Point <code>arx add</code> at a directory of <code>.deb</code> and <code>.rpm</code> files. For repeated CI drops, <code>publish-dir</code> adds per-suite no-op detection, live cutover, and optional downstream sync.</p>
-          <pre>arx add dist --root ./repo
+          <span class="tag">Publish &amp; Serve</span>
+          <h3>Sign metadata and serve clients</h3>
+          <p>Publish signed apt/yum indexes, then serve apt/dnf, REST API, Prometheus metrics, and the browser console at <code>/ui</code>.</p>
+          <pre>arx add ./dist --root ./repo
 arx publish --root ./repo
-arx publish-dir dist --root ./repo --apt --dist stable</pre>
-        </article>
-        <article class="card">
-          <span class="tag">Pack</span>
-          <h3>Build the packages too</h3>
-          <p>One manifest or a Rust <code>Cargo.toml</code> emits <code>.deb</code>, <code>.rpm</code>, <code>.apk</code>, and Arch <code>.pkg.tar.zst</code>; <code>--nix</code>/<code>--guix</code> add self-contained Nix/Guix definitions. Payload signatures stay in your build pipeline.</p>
-          <pre>cargo build --release
-arx pack ./Cargo.toml --out dist
-arx add dist --root ./repo</pre>
+arx serve --root ./repo
+# http://127.0.0.1:8080/ui</pre>
         </article>
       </div>
     </section>
 
     <section>
       <div class="sect-head">
-        <h2>What you stop operating</h2>
-        <p>A repository manager, a signing job, and a web server collapse into one binary and one directory.</p>
+        <h2>One tool for the release path</h2>
+        <p>Replace separate source-build glue, package builders, metadata signing scripts, and repository servers with one binary and an inspectable directory.</p>
       </div>
       <div class="facts">
-        <div class="fact"><b>Atomic publish</b><span>Metadata is built in staging, then the live state flips. No half-written index.</span></div>
-        <div class="fact"><b>Incremental</b><span>Unchanged packages are reused from a manifest; a small add republishes in about a second.</span></div>
-        <div class="fact"><b>Rollback</b><span>Published states are retained. Flip back when a bad release escapes.</span></div>
-        <div class="fact"><b>Signed metadata</b><span>apt <code>InRelease</code> / <code>Release.gpg</code>, yum <code>repomd.xml.asc</code>, under your key.</span></div>
-        <div class="fact"><b>No daemon required</b><span>Static binary, Docker image, GitHub Pages, or any dumb HTTP host.</span></div>
-        <div class="fact"><b>Boring layout</b><span><code>arx.toml</code>, <code>keys/</code>, <code>apt/</code>, <code>yum/</code>. Back it up with <code>tar</code>.</span></div>
+        <div class="fact"><b>Source builds</b><span><code>arx dep</code> analyzes six ecosystem families and builds in disposable containers by default.</span></div>
+        <div class="fact"><b>Native packages</b><span><code>arx pack</code> emits Debian, RPM, Alpine, Arch, Nix, and Guix outputs.</span></div>
+        <div class="fact"><b>Signed metadata</b><span>Clients verify apt <code>InRelease</code> and yum <code>repomd.xml.asc</code> under your key.</span></div>
+        <div class="fact"><b>Atomic publish</b><span>Build metadata in staging, validate it, then switch the live state without half-written indexes.</span></div>
+        <div class="fact"><b>Rollback built in</b><span>Retain published states and flip back when a release needs to be reverted.</span></div>
+        <div class="fact"><b>Static or served</b><span>One binary serves apt/dnf, REST API, <code>/ui</code>, and <code>/metrics</code>; files also work on static hosting.</span></div>
       </div>
     </section>
 
