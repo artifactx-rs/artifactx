@@ -200,7 +200,15 @@ pub fn execute_plan(
     build_deps.dedup();
     let has_deps = !build_deps.is_empty();
     let script = build_script(&build_deps, &cmds, &outputs);
-    let container_script = format!("mkdir -p /work && cp -R /input/. /work/\n{script}");
+    let container_script = format!(
+        "mkdir -p /work\n\
+if command -v tar >/dev/null; then\n\
+  tar -C /input --exclude='./target' --exclude='./node_modules' --exclude='./.venv' --exclude='./__pycache__' --exclude='./build' --exclude='./.gradle' -cf - . | tar -C /work -xpf -\n\
+else\n\
+  cp -Rp /input/. /work/\n\
+fi\n\
+{script}"
+    );
     let image = plan
         .recipe
         .build
@@ -449,6 +457,29 @@ mod tests {
         let command = spec.command(Path::new("relative/source")).unwrap();
         assert!(Path::new(command[4].split(':').next().unwrap()).is_absolute());
         assert!(Path::new(command[6].split(':').next().unwrap()).is_absolute());
+    }
+
+    #[test]
+    fn container_dry_run_preserves_source_mtime_and_excludes_host_build_dirs() {
+        let mut plan = BuildPlan::default();
+        plan.analysis.inferred_commands = vec!["make".into()];
+        plan.analysis.inferred_outputs = vec!["build/*".into()];
+        let result = execute_plan(
+            &plan,
+            Path::new("source"),
+            &BuildOptions {
+                dry_run: true,
+                runner: RunnerKind::Container,
+                ..BuildOptions::default()
+            },
+        )
+        .unwrap();
+        let script = result.command.last().unwrap();
+        assert!(script.contains("tar -C /input"));
+        assert!(script.contains("--exclude='./target'"));
+        assert!(script.contains("cp -Rp /input/. /work/"));
+        assert!(script.contains("--exclude='./.gradle'"));
+        assert!(!script.contains("--exclude='./.git'"));
     }
 
     #[test]
