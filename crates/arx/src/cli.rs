@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 
 /// ArtifactX (arx) — cross-platform package repository manager.
 #[derive(Debug, Parser)]
@@ -71,6 +71,103 @@ pub enum Command {
     Export(ExportArgs),
     /// Publish, export, preflight, and atomically switch live repository pointers.
     Cutover(CutoverArgs),
+    /// Analyze, plan, and build packages from source.
+    Dep(DepArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DepArgs {
+    #[command(subcommand)]
+    pub action: DepAction,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DepAction {
+    Analyze(DepAnalyzeArgs),
+    Plan(DepPlanArgs),
+    Build(DepBuildArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct DepAnalyzeArgs {
+    pub source: String,
+    #[arg(long)]
+    pub rev: Option<String>,
+    #[arg(long)]
+    pub subdir: Option<String>,
+    #[arg(long)]
+    pub system: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+    #[arg(long)]
+    pub write: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct DepPlanArgs {
+    pub source: String,
+    #[arg(long)]
+    pub rev: Option<String>,
+    #[arg(long)]
+    pub subdir: Option<String>,
+    #[arg(long)]
+    pub system: Option<String>,
+    #[arg(long, value_enum, default_value_t = DepRunner::Container)]
+    pub runner: DepRunner,
+    #[arg(long, value_enum, default_value_t = DepRuntime::Auto)]
+    pub runtime: DepRuntime,
+    #[arg(long)]
+    pub image: Option<String>,
+    #[arg(long)]
+    pub json: bool,
+    #[arg(long)]
+    pub write: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct DepBuildArgs {
+    pub source: String,
+    #[arg(long)]
+    pub rev: Option<String>,
+    #[arg(long)]
+    pub subdir: Option<String>,
+    #[arg(long)]
+    pub system: Option<String>,
+    #[arg(long, value_enum, default_value_t = DepRunner::Container)]
+    pub runner: DepRunner,
+    #[arg(long, value_enum, default_value_t = DepRuntime::Auto)]
+    pub runtime: DepRuntime,
+    #[arg(long)]
+    pub image: Option<String>,
+    #[arg(long, default_value = "dist/build")]
+    pub out: PathBuf,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long)]
+    pub pack: bool,
+    #[arg(long = "format", value_delimiter = ',')]
+    pub formats: Vec<DepFormat>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DepRunner {
+    Container,
+    Host,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DepRuntime {
+    Auto,
+    Docker,
+    Podman,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DepFormat {
+    Deb,
+    Rpm,
+    Apk,
+    ArchPkg,
+    Nix,
+    Guix,
 }
 
 #[derive(Debug, Args)]

@@ -453,3 +453,54 @@ The flat yum export intentionally writes gzip metadata (`*.xml.gz`) for CentOS 7
 - `--root <ROOT>`: repository root mounted into the container.
 - `--out <DIR>`: output directory for generated files.
 - `--addr <ADDR>`: host-side published port source. Default: `0.0.0.0:8080`.
+
+### `arx dep`
+
+Build a source project and optionally package its staged outputs. The source may
+be a local directory, Git URL, supported source archive, or an existing TOML
+recipe. Analysis and planning do not publish to a repository.
+
+```sh
+arx dep analyze ./project --json
+arx dep plan ./project --system cargo
+arx dep build ./project --dry-run
+arx dep build ./project --runner host --out dist/build --pack --format deb,rpm
+```
+
+- `analyze <SOURCE>` reports the detected build system and metadata. Common
+  options: `--rev`, `--subdir`, `--system`, `--json`, and `--write <PATH>` to
+  save a starter recipe.
+- `plan <SOURCE>` resolves the recipe and build plan. It accepts `--rev`,
+  `--subdir`, `--system`, `--image`, `--json`, and `--write <PATH>`.
+- `build <SOURCE>` executes the plan. `--runner container|host` defaults to
+  `container`; `--runtime auto|docker|podman` defaults to `auto` and applies to
+  container builds. `--image` overrides the detected build image, `--out <DIR>`
+  defaults to `dist/build`, and `--dry-run` prints the execution command/script
+  without running it. Use `--pack` to package staged outputs; repeat `--format`
+  or pass a comma-separated list of `deb`, `rpm`, `apk`, `arch-pkg`, `nix`, and
+  `guix` (default `deb`).
+- Container mode runs configured build commands in Docker or Podman. Host mode
+  runs them through `sh` on the current machine, so its installed toolchain and
+  packages determine the build environment.
+
+An `arx-dep.toml` in the source root is loaded automatically. A minimal recipe:
+
+```toml
+[source]
+path = "."
+
+[build]
+ecosystem = "cargo"
+commands = ["cargo build --release --locked"]
+outputs = ["target/release/myapp"]
+
+[deps]
+build = ["pkg-config"]
+runtime = ["libssl3"]
+```
+
+`[source].path` may point to a directory, Git URL, or supported archive; recipe
+relative paths are resolved from the recipe directory. `--system` overrides
+ecosystem detection, and explicit recipe commands/outputs replace inferred
+build steps. `--pack` packages staged files; publishing remains a separate
+explicit command.
