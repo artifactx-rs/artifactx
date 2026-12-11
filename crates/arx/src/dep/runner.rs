@@ -2,6 +2,7 @@ use super::{elf, recipe::BuildPlan};
 use anyhow::{bail, Context, Result};
 use glob::glob;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -51,6 +52,7 @@ pub struct ContainerBuildSpec {
     pub script: String,
     pub output_dir: PathBuf,
     pub system: String,
+    pub has_deps: bool,
 }
 impl ContainerBuildSpec {
     pub fn command(&self, source: &Path) -> Result<Vec<String>> {
@@ -77,9 +79,14 @@ impl ContainerBuildSpec {
         command.push(format!("{}:/input:ro", absolute(source).display()));
         command.push("-v".into());
         command.push(format!("{}:/out", absolute(&self.output_dir).display()));
-        if let Some((host, container)) = cache_mount(&self.system, home)? {
+        let (mounts, envs) = cache_mounts_and_envs(&self.system, source, self.has_deps, home)?;
+        for (host, container) in mounts {
             command.push("-v".into());
             command.push(format!("{}:{container}", absolute(&host).display()));
+        }
+        for (name, value) in envs {
+            command.push("-e".into());
+            command.push(format!("{name}={value}"));
         }
         command.extend([
             "-w".into(),
@@ -93,19 +100,74 @@ impl ContainerBuildSpec {
     }
 }
 
-fn cache_mount(system: &str, home: Option<&Path>) -> Result<Option<(PathBuf, &'static str)>> {
-    let Some(home) = home else { return Ok(None) };
-    let (ecosystem, container) = match system.to_ascii_lowercase().as_str() {
-        "cargo" | "rust" => ("cargo", "/usr/local/cargo/registry"),
-        "go" | "golang" => ("go", "/go/pkg/mod"),
-        "node" | "npm" | "javascript" => ("node", "/root/.npm"),
-        "python" | "pip" => ("python", "/root/.cache/pip"),
-        _ => return Ok(None),
+type CacheMount = (PathBuf, &'static str);
+type CacheEnv = (&'static str, &'static str);
+
+fn cache_mounts_and_envs(
+    system: &str,
+    source: &Path,
+    has_deps: bool,
+    home: Option<&Path>,
+) -> Result<(Vec<CacheMount>, Vec<CacheEnv>)> {
+    let Some(home) = home else {
+        return Ok((Vec::new(), Vec::new()));
     };
-    let host = home.join(".cache/arx/dep").join(ecosystem);
-    fs::create_dir_all(&host)
-        .with_context(|| format!("creating dependency cache {}", host.display()))?;
-    Ok(Some((host, container)))
+    let root = home.join(".cache/arx/dep");
+    let mut mounts = Vec::new();
+    let mut envs = Vec::new();
+    let mut add_mount = |host: PathBuf, container| -> Result<()> {
+        fs::create_dir_all(&host)
+            .with_context(|| format!("creating dependency cache {}", host.display()))?;
+        mounts.push((host, container));
+        Ok(())
+    };
+
+    if has_deps {
+        add_mount(root.join("apt-archives"), "/var/cache/apt/archives")?;
+        add_mount(root.join("apt-lists"), "/var/lib/apt/lists")?;
+    }
+
+    match system.to_ascii_lowercase().as_str() {
+        "cargo" | "rust" => {
+            add_mount(root.join("cargo/registry"), "/usr/local/cargo/registry")?;
+            add_mount(root.join("cargo/git"), "/usr/local/cargo/git")?;
+            let source_identity = source.canonicalize().unwrap_or_else(|_| {
+                if source.is_absolute() {
+                    source.to_path_buf()
+                } else {
+                    std::env::current_dir()
+                        .unwrap_or_else(|_| PathBuf::from("."))
+                        .join(source)
+                }
+            });
+            let digest = Sha256::digest(source_identity.to_string_lossy().as_bytes());
+            let key = digest
+                .iter()
+                .take(4)
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            add_mount(root.join("cargo/target").join(key), "/cache/target")?;
+            envs.push(("CARGO_TARGET_DIR", "/cache/target"));
+        }
+        "go" | "golang" => {
+            add_mount(root.join("go/mod"), "/go/pkg/mod")?;
+            add_mount(root.join("go/build"), "/root/.cache/go-build")?;
+            envs.push(("GOCACHE", "/root/.cache/go-build"));
+        }
+        "node" | "npm" | "javascript" | "pnpm" | "yarn" => {
+            add_mount(root.join("node/npm"), "/root/.npm")?;
+            add_mount(root.join("node/pnpm"), "/root/.local/share/pnpm/store")?;
+            add_mount(root.join("node/yarn"), "/usr/local/share/.cache/yarn")?;
+        }
+        "python" | "pip" => {
+            add_mount(root.join("python/pip"), "/root/.cache/pip")?;
+            add_mount(root.join("python/uv"), "/root/.cache/uv")?;
+        }
+        "maven" => add_mount(root.join("maven"), "/root/.m2")?,
+        "gradle" => add_mount(root.join("gradle"), "/root/.gradle")?,
+        _ => {}
+    }
+    Ok((mounts, envs))
 }
 
 pub fn execute_plan(
@@ -136,6 +198,7 @@ pub fn execute_plan(
     build_deps.extend(plan.recipe.deps.build.iter().cloned());
     build_deps.sort();
     build_deps.dedup();
+    let has_deps = !build_deps.is_empty();
     let script = build_script(&build_deps, &cmds, &outputs);
     let container_script = format!("mkdir -p /work && cp -R /input/. /work/\n{script}");
     let image = plan
@@ -156,6 +219,7 @@ pub fn execute_plan(
                 script: container_script.clone(),
                 output_dir: opts.output_dir.clone(),
                 system: plan.analysis.system.clone(),
+                has_deps,
             };
             result.command = spec.command(source_root)?;
         }
@@ -201,6 +265,7 @@ pub fn execute_plan(
             script: container_script,
             output_dir: stage.clone(),
             system: plan.analysis.system.clone(),
+            has_deps,
         };
         let mut c = spec.command(source_root)?;
         result.command = c.clone();
@@ -312,7 +377,7 @@ fn build_script(deps: &[String], commands: &[String], outputs: &[String]) -> Str
             .map(|v| shell_quote(v))
             .collect::<Vec<_>>()
             .join(" ");
-        s.push_str(&format!("if command -v apt-get >/dev/null; then apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {d}; elif command -v apk >/dev/null; then apk add --no-cache {d}; elif command -v dnf >/dev/null; then dnf install -y {d}; else echo 'no supported package manager' >&2; exit 1; fi\n"));
+        s.push_str(&format!("if command -v apt-get >/dev/null; then rm -f /etc/apt/apt.conf.d/docker-clean || true; apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends {d}; elif command -v apk >/dev/null; then apk add --no-cache {d}; elif command -v dnf >/dev/null; then dnf install -y {d}; else echo 'no supported package manager' >&2; exit 1; fi\n"));
     }
     for c in commands {
         s.push_str(c);
@@ -320,10 +385,18 @@ fn build_script(deps: &[String], commands: &[String], outputs: &[String]) -> Str
     }
     s.push_str("mkdir -p /out\n");
     for o in outputs {
-        s.push_str(&format!(
-            "for f in {}; do [ -f \"$f\" ] || continue; cp -fP -- \"$f\" /out/; done\n",
-            shell_glob(o)
-        ));
+        if let Some(relative) = o.strip_prefix("target/") {
+            s.push_str(&format!(
+                "for f in \"${{CARGO_TARGET_DIR:-target}}\"/{} target/{}; do [ -f \"$f\" ] || continue; cp -fP -- \"$f\" /out/; done\n",
+                shell_glob(relative),
+                shell_glob(relative),
+            ));
+        } else {
+            s.push_str(&format!(
+                "for f in {}; do [ -f \"$f\" ] || continue; cp -fP -- \"$f\" /out/; done\n",
+                shell_glob(o)
+            ));
+        }
     }
     s.push_str("if [ -d /stage ]; then\n  for f in /stage/usr/bin/* /stage/usr/sbin/* /stage/usr/lib*/* /stage/bin/* /stage/sbin/* /stage/lib*/*; do\n    [ -f \"$f\" ] || [ -L \"$f\" ] || continue\n    cp -fP -- \"$f\" /out/\n  done\nfi\n");
     s.push_str("out_empty=true\nfor f in /out/*; do [ -e \"$f\" ] || [ -L \"$f\" ] || continue; out_empty=false; break; done\nif [ \"$out_empty\" = true ] && [ -d build ]; then\n  for f in build/*; do\n    [ -f \"$f\" ] || [ -L \"$f\" ] || continue\n    case \"$f\" in *.so*|*.a|*.dylib) cp -fP -- \"$f\" /out/ ;; *) [ -x \"$f\" ] && cp -fP -- \"$f\" /out/ || true ;; esac\n  done\nfi\n");
@@ -371,6 +444,7 @@ mod tests {
             script: String::new(),
             output_dir: PathBuf::from("relative/out"),
             system: "unknown".into(),
+            has_deps: false,
         };
         let command = spec.command(Path::new("relative/source")).unwrap();
         assert!(Path::new(command[4].split(':').next().unwrap()).is_absolute());
@@ -395,21 +469,86 @@ mod tests {
             script: String::new(),
             output_dir: PathBuf::from("out"),
             system: "cargo".into(),
+            has_deps: false,
         };
         let command = spec
             .command_with_home(Path::new("src"), Some(home.path()))
             .unwrap();
         let mount = format!(
             "{}:/usr/local/cargo/registry",
-            home.path().join(".cache/arx/dep/cargo").display()
+            home.path().join(".cache/arx/dep/cargo/registry").display()
         );
         assert!(command
             .windows(2)
             .any(|pair| pair == ["-v", mount.as_str()]));
         let mount_index = command.iter().position(|arg| arg == &mount).unwrap();
         assert_eq!(command[mount_index - 1], "-v");
-        assert_eq!(command[mount_index + 1], "-w");
-        assert!(home.path().join(".cache/arx/dep/cargo").is_dir());
+        assert!(command.contains(&"CARGO_TARGET_DIR=/cache/target".to_string()));
+        assert!(home.path().join(".cache/arx/dep/cargo/registry").is_dir());
+        assert!(home.path().join(".cache/arx/dep/cargo/git").is_dir());
+        assert!(home.path().join(".cache/arx/dep/cargo/target").is_dir());
+        assert!(!command.iter().any(|arg| arg.contains("apt-archives")));
+    }
+
+    #[test]
+    fn cache_mounts_cover_ecosystems_and_dependency_apt_caches() {
+        let home = tempfile::tempdir().unwrap();
+        let cases = [
+            ("go", "/go/pkg/mod", "GOCACHE=/root/.cache/go-build"),
+            ("pnpm", "/root/.local/share/pnpm/store", ""),
+            ("python", "/root/.cache/uv", ""),
+            ("maven", "/root/.m2", ""),
+            ("gradle", "/root/.gradle", ""),
+        ];
+        for (system, expected_mount, expected_env) in cases {
+            let (mounts, envs) =
+                cache_mounts_and_envs(system, Path::new("source"), true, Some(home.path()))
+                    .unwrap();
+            assert!(mounts.iter().any(|(_, target)| *target == expected_mount));
+            assert!(mounts
+                .iter()
+                .any(|(_, target)| *target == "/var/cache/apt/archives"));
+            assert!(mounts
+                .iter()
+                .any(|(_, target)| *target == "/var/lib/apt/lists"));
+            if !expected_env.is_empty() {
+                assert!(envs
+                    .iter()
+                    .any(|(key, value)| format!("{key}={value}") == expected_env));
+            }
+        }
+        let (node_mounts, _) =
+            cache_mounts_and_envs("yarn", Path::new("source"), false, Some(home.path())).unwrap();
+        for target in [
+            "/root/.npm",
+            "/root/.local/share/pnpm/store",
+            "/usr/local/share/.cache/yarn",
+        ] {
+            assert!(node_mounts.iter().any(|(_, mount)| *mount == target));
+        }
+        assert!(!node_mounts
+            .iter()
+            .any(|(_, mount)| mount.starts_with("/var/cache/apt")
+                || mount.starts_with("/var/lib/apt")));
+        for path in [
+            ".cache/arx/dep/apt-archives",
+            ".cache/arx/dep/apt-lists",
+            ".cache/arx/dep/go/build",
+            ".cache/arx/dep/python/pip",
+        ] {
+            assert!(home.path().join(path).is_dir(), "missing cache {path}");
+        }
+    }
+
+    #[test]
+    fn build_script_caches_apt_and_copies_target_from_configured_and_default_dirs() {
+        let script = build_script(&["make".into()], &[], &["target/release/my-app".into()]);
+        assert!(script.contains("rm -f /etc/apt/apt.conf.d/docker-clean || true"));
+        assert!(script.contains("apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends"));
+        let relative = shell_glob("release/my-app");
+        assert!(script.contains(&format!("\"${{CARGO_TARGET_DIR:-target}}\"/{relative}")));
+        assert!(script.contains(&format!("target/{relative}")));
+        assert!(script.matches("cp -fP -- \"$f\" /out/").count() >= 2);
     }
 
     #[test]
