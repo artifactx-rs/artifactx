@@ -60,7 +60,7 @@ a supported MCP client/seat is available.
 
 ### Build and delivery
 
-- The console is built with `npm --prefix ui run build` and embedded into the
+- The console is built with `npm --prefix crates/arx/ui run build` and embedded into the
   `arx` binary with `include_dir`, keeping the one-binary distribution promise.
 - CI builds the UI before Cargo. A missing `crates/arx/ui/dist` fails the build with an
   instruction, rather than silently shipping an empty console.

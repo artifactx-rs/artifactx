@@ -39,7 +39,12 @@ fn watch_console_assets(manifest_dir: &Path) {
             "crates/arx/ui/dist/index.html is missing; run `npm --prefix crates/arx/ui ci && npm --prefix crates/arx/ui run build` before cargo build"
         );
     }
+    println!("cargo:rerun-if-changed={}", index.display());
     println!("cargo:rerun-if-changed={}", dist.display());
+    let assets = dist.join("assets");
+    if assets.is_dir() {
+        println!("cargo:rerun-if-changed={}", assets.display());
+    }
 }
 
 fn git_sha(workspace_root: &Path) -> String {

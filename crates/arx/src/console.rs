@@ -30,7 +30,8 @@ pub fn overview(root: &Path, cfg: &Config) -> Result<Value> {
 /// unchanged so a filter does not look like the repository shrank.
 pub fn search(root: &Path, cfg: &Config, query: &str) -> Result<Value> {
     let entries = load_entries(root, cfg, Some(query))?;
-    let (_, packages, _) = state(root, cfg, &entries);
+    let last_publish = latest_publish(root, cfg);
+    let packages = package_rows(&entries, last_publish);
     Ok(json!([
         {
             "version": "1.0",
@@ -96,7 +97,19 @@ fn state(root: &Path, cfg: &Config, entries: &[pool::Entry]) -> (Value, Value, V
         "signed": if cfg.signing.enabled { "Signing enabled" } else { "Signing disabled" },
         "healthy": "Read-only",
     });
-    let packages = Value::Array(
+    let packages = package_rows(entries, last_publish);
+    let activity = json!([
+        {
+            "title": if last_publish.is_some() { "Metadata present" } else { "No publish yet" },
+            "detail": if last_publish.is_some() { "Repository indexes are available" } else { "Run arx publish to create indexes" },
+            "time": last_label.clone(),
+        }
+    ]);
+    (summary, packages, activity)
+}
+
+fn package_rows(entries: &[pool::Entry], last_publish: Option<SystemTime>) -> Value {
+    Value::Array(
         entries
             .iter()
             .take(MAX_ROWS)
@@ -119,15 +132,7 @@ fn state(root: &Path, cfg: &Config, entries: &[pool::Entry]) -> (Value, Value, V
                 })
             })
             .collect(),
-    );
-    let activity = json!([
-        {
-            "title": if last_publish.is_some() { "Metadata present" } else { "No publish yet" },
-            "detail": if last_publish.is_some() { "Repository indexes are available" } else { "Run arx publish to create indexes" },
-            "time": last_label.clone(),
-        }
-    ]);
-    (summary, packages, activity)
+    )
 }
 
 fn repo_name(cfg: &Config) -> String {
@@ -155,8 +160,14 @@ fn latest_publish(root: &Path, cfg: &Config) -> Option<SystemTime> {
     if let Ok(yum) = cfg.checked_yum_base(root) {
         if let Ok(repos) = std::fs::read_dir(yum) {
             for repo in repos.flatten() {
+                if repo.file_name().to_string_lossy().starts_with('.') {
+                    continue;
+                }
                 if let Ok(arches) = std::fs::read_dir(repo.path()) {
                     for arch in arches.flatten() {
+                        if arch.file_name().to_string_lossy().starts_with('.') {
+                            continue;
+                        }
                         latest = latest
                             .into_iter()
                             .chain(modified(arch.path().join("repodata/repomd.xml")))
@@ -308,6 +319,22 @@ mod tests {
         let dists = temp.path().join("apt/dists");
         std::fs::create_dir_all(&dists).unwrap();
         std::os::unix::fs::symlink("../.states/one", dists.join("stable")).unwrap();
+
+        assert!(latest_publish(temp.path(), &Config::default()).is_some());
+    }
+
+    #[test]
+    fn latest_publish_ignores_hidden_yum_directories() {
+        let temp = tempfile::tempdir().unwrap();
+        let hidden = temp.path().join("yum/.staging/x86_64/repodata");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::write(hidden.join("repomd.xml"), "hidden").unwrap();
+
+        assert_eq!(latest_publish(temp.path(), &Config::default()), None);
+
+        let normal = temp.path().join("yum/stable/x86_64/repodata");
+        std::fs::create_dir_all(&normal).unwrap();
+        std::fs::write(normal.join("repomd.xml"), "normal").unwrap();
 
         assert!(latest_publish(temp.path(), &Config::default()).is_some());
     }

@@ -17,19 +17,30 @@ const navigation = ['Overview', 'Packages', 'Publish', 'Cutover', 'Settings'];
 
 export default function App() {
   const [error, setError] = useState<string | null>(null);
+  const searchController = useRef<AbortController | null>(null);
   const [processor] = useState(() => {
     const p = new MessageProcessor<ReactCatalogComponent>(
       [catalog],
       async (action: ActionPayload) => {
         const query = typeof action.context?.query === 'string' ? action.context.query : '';
+        searchController.current?.abort();
+        const controller = new AbortController();
+        searchController.current = controller;
         try {
-          const response = await fetch(`/api/v1/ui/search?q=${encodeURIComponent(query)}`);
+          const response = await fetch(`/api/v1/ui/search?q=${encodeURIComponent(query)}`, {signal: controller.signal});
           if (!response.ok) {
             throw new Error(`search failed: ${response.status}`);
           }
+          const messages = await response.json();
+          if (controller.signal.aborted) {
+            return;
+          }
           setError(null);
-          p.processMessages(await response.json());
+          p.processMessages(messages);
         } catch (reason) {
+          if (controller.signal.aborted || (reason instanceof DOMException && reason.name === 'AbortError')) {
+            return;
+          }
           setError(String(reason));
         }
       },

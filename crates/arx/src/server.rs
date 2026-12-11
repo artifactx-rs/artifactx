@@ -380,11 +380,13 @@ async fn console_asset_handler(AxPath(path): AxPath<String>) -> Response {
 }
 
 fn console_asset(path: &str) -> Response {
+    use std::path::Path;
+
     let path = path.trim_start_matches('/');
     let Some(file) = CONSOLE.get_file(path) else {
         return (StatusCode::NOT_FOUND, "console asset not found\n").into_response();
     };
-    let content_type = match path.rsplit('.').next() {
+    let content_type = match Path::new(path).extension().and_then(|e| e.to_str()) {
         Some("html") => "text/html; charset=utf-8",
         Some("js") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
@@ -394,10 +396,10 @@ fn console_asset(path: &str) -> Response {
         Some("woff2") => "font/woff2",
         _ => "application/octet-stream",
     };
-    let cache = if path == "index.html" {
-        "no-cache"
-    } else {
+    let cache = if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
     };
     (
         [
@@ -1309,14 +1311,44 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
-        bad_request, client_target_link, err_response, promote_files, redirect_key,
+        bad_request, client_target_link, console_asset, err_response, promote_files, redirect_key,
         validate_import_url, HISTORY_ROUTE, ROLLBACK_ROUTE,
     };
     use axum::{
-        http::{Method, StatusCode},
+        http::{header, Method, StatusCode},
         routing::{get, post},
         Router,
     };
+
+    #[test]
+    fn console_asset_serves_index_headers_and_static_assets() {
+        let index = console_asset("index.html");
+        assert_eq!(index.status(), StatusCode::OK);
+        assert_eq!(
+            index.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
+        assert_eq!(index.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(index.headers()["x-content-type-options"], "nosniff");
+
+        let asset_path = super::CONSOLE
+            .get_dir("assets")
+            .unwrap()
+            .files()
+            .find(|file| file.path().extension().is_some_and(|ext| ext == "js"))
+            .expect("embedded console JavaScript asset")
+            .path()
+            .to_string_lossy()
+            .into_owned();
+        let asset = console_asset(&asset_path);
+        assert_eq!(asset.status(), StatusCode::OK);
+        assert_eq!(
+            asset.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+
+        assert_eq!(console_asset("missing.js").status(), StatusCode::NOT_FOUND);
+    }
 
     #[test]
     fn import_url_rejects_local_targets_and_non_http_schemes() {
