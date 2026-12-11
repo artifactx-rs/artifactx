@@ -29,6 +29,9 @@ quick-xml = "0.37"
 rpm = { version = "0.25.1", default-features = false }
 thiserror = "1"
 zstd.workspace = true
+tar.workspace = true
+zip = { version = "2", default-features = false, features = ["deflate"] }
+goblin = { version = "0.9", default-features = false, features = ["elf32", "elf64", "mach32", "mach64", "endian_fd", "pe32", "pe64", "te", "archive"] }
 
 # Tested version comparators for retention/GC ordering (data-loss-sensitive —
 # dpkg/rpm semantics, not hand-rolled; see ADR-0011). License-compatible.
@@ -74,7 +77,6 @@ blake3 = "1.8.5"
 
 [dev-dependencies]
 ar.workspace = true
-tar.workspace = true
 tempfile.workspace = true
 
 # Cargo.toml-driven packaging (ADR-0010 / ADR-0012 §3 dogfood). [[bin]].name

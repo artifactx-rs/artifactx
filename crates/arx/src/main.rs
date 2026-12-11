@@ -7,6 +7,7 @@ mod config;
 mod console;
 mod createrepo_rs;
 mod cutover;
+mod dep;
 mod export;
 mod hooks;
 mod import;
@@ -157,6 +158,7 @@ async fn main() -> Result<()> {
         }
         Command::Export(args) => cmd_export(&args),
         Command::Cutover(args) => cmd_cutover(&args),
+        Command::Dep(args) => dep::run(args),
     }
 }
 
