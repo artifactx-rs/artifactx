@@ -75,14 +75,20 @@ impl ContainerBuildSpec {
             ContainerRuntime::Auto => "docker",
         };
         let mut command = vec![engine.into(), "run".into(), "--rm".into()];
+        let source = absolute(source);
+        validate_mount_path(&source)?;
         command.push("-v".into());
-        command.push(format!("{}:/input:ro", absolute(source).display()));
+        command.push(format!("{}:/input:ro", source.display()));
+        let output_dir = absolute(&self.output_dir);
+        validate_mount_path(&output_dir)?;
         command.push("-v".into());
-        command.push(format!("{}:/out", absolute(&self.output_dir).display()));
-        let (mounts, envs) = cache_mounts_and_envs(&self.system, source, self.has_deps, home)?;
+        command.push(format!("{}:/out", output_dir.display()));
+        let (mounts, envs) = cache_mounts_and_envs(&self.system, &source, self.has_deps, home)?;
         for (host, container) in mounts {
+            let host = absolute(&host);
+            validate_mount_path(&host)?;
             command.push("-v".into());
-            command.push(format!("{}:{container}", absolute(&host).display()));
+            command.push(format!("{}:{container}", host.display()));
         }
         for (name, value) in envs {
             command.push("-e".into());
@@ -98,6 +104,14 @@ impl ContainerBuildSpec {
         ]);
         Ok(command)
     }
+}
+
+fn validate_mount_path(path: &Path) -> Result<()> {
+    let path = path.to_string_lossy();
+    if path.contains(':') {
+        bail!("container bind mount path contains ':' and cannot be represented safely: {path}");
+    }
+    Ok(())
 }
 
 type CacheMount = (PathBuf, &'static str);
@@ -188,6 +202,9 @@ pub fn execute_plan(
     } else {
         plan.recipe.build.outputs.clone()
     };
+    if opts.runner == RunnerKind::Host {
+        validate_host_output_patterns(&outputs)?;
+    }
     let has_destdir = cmds
         .iter()
         .any(|command| command.contains("DESTDIR=/stage"));
@@ -291,10 +308,7 @@ fi\n\
             fs::remove_dir_all(&stage)?;
             bail!("build outputs did not match any files");
         }
-        if opts.output_dir.exists() {
-            fs::remove_dir_all(&opts.output_dir)?;
-        }
-        fs::rename(&stage, &opts.output_dir)?;
+        commit_staged_dir(&stage, &opts.output_dir)?;
         result.staged = collect_staged_files(&opts.output_dir)?;
         for p in &result.staged {
             if fs::symlink_metadata(p)?.file_type().is_file() {
@@ -328,23 +342,25 @@ fi\n\
         fs::remove_dir_all(&stage)?;
     }
     fs::create_dir(&stage)?;
-    let mut host_outputs = outputs.clone();
-    if has_destdir {
-        host_outputs.extend([
-            "/stage/usr/bin/*".into(),
-            "/stage/usr/sbin/*".into(),
-            "/stage/usr/lib*/*".into(),
-            "/stage/bin/*".into(),
-            "/stage/sbin/*".into(),
-            "/stage/lib*/*".into(),
-        ]);
+    for p in collect_host_output_paths(source_root, &outputs, &opts.output_dir)? {
+        let name = p.file_name().context("output has no filename")?;
+        fs::copy(&p, stage.join(name))?;
     }
-    for pattern in &host_outputs {
-        for p in glob(&source_root.join(pattern).to_string_lossy())? {
-            let p = p?;
-            if p.is_file() {
-                let name = p.file_name().context("output has no filename")?;
-                fs::copy(&p, stage.join(name))?;
+    if has_destdir {
+        for pattern in [
+            "/stage/usr/bin/*",
+            "/stage/usr/sbin/*",
+            "/stage/usr/lib*/*",
+            "/stage/bin/*",
+            "/stage/sbin/*",
+            "/stage/lib*/*",
+        ] {
+            for p in glob(pattern)? {
+                let p = p?;
+                if p.is_file() {
+                    let name = p.file_name().context("output has no filename")?;
+                    fs::copy(&p, stage.join(name))?;
+                }
             }
         }
     }
@@ -353,10 +369,7 @@ fi\n\
         fs::remove_dir_all(&stage)?;
         bail!("build outputs did not match any files");
     }
-    if opts.output_dir.exists() {
-        fs::remove_dir_all(&opts.output_dir)?;
-    }
-    fs::rename(&stage, &opts.output_dir)?;
+    commit_staged_dir(&stage, &opts.output_dir)?;
     result.staged = collect_staged_files(&opts.output_dir)?;
     for p in &result.staged {
         if p.is_file() {
@@ -366,6 +379,92 @@ fi\n\
     result.library_deps.sort();
     result.library_deps.dedup();
     Ok(result)
+}
+
+fn validate_host_output_patterns(outputs: &[String]) -> Result<()> {
+    for pattern in outputs {
+        let path = Path::new(pattern);
+        if path.is_absolute()
+            || path
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+        {
+            bail!(
+                "host output pattern must be relative and stay within the source root: {pattern}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn collect_host_output_paths(
+    source_root: &Path,
+    outputs: &[String],
+    output_dir: &Path,
+) -> Result<Vec<PathBuf>> {
+    validate_host_output_patterns(outputs)?;
+    let canonical_root = source_root
+        .canonicalize()
+        .context("canonicalizing host build source root")?;
+    let canonical_out = output_dir.canonicalize().ok();
+    let mut matches = Vec::new();
+    for pattern in outputs {
+        for entry in glob(&source_root.join(pattern).to_string_lossy())? {
+            let path = entry?;
+            if !path.is_file() {
+                continue;
+            }
+            let canonical = path
+                .canonicalize()
+                .with_context(|| format!("canonicalizing host output {}", path.display()))?;
+            if !canonical.starts_with(&canonical_root) {
+                bail!(
+                    "host output resolves outside the source root: {}",
+                    path.display()
+                );
+            }
+            if canonical_out
+                .as_ref()
+                .is_some_and(|canonical_out| canonical.starts_with(canonical_out))
+            {
+                continue;
+            }
+            matches.push(path);
+        }
+    }
+    Ok(matches)
+}
+
+fn commit_staged_dir(stage: &Path, output_dir: &Path) -> Result<()> {
+    let backup = output_dir
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(format!(".arx-dep-backup-{}", std::process::id()));
+    let had_output = match fs::symlink_metadata(output_dir) {
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.into()),
+    };
+    if had_output {
+        fs::rename(output_dir, &backup)
+            .with_context(|| format!("backing up staged output {}", output_dir.display()))?;
+    }
+    if let Err(commit_error) = fs::rename(stage, output_dir) {
+        if had_output {
+            fs::rename(&backup, output_dir).with_context(|| {
+                format!(
+                    "restoring staged output backup {} after commit failure ({commit_error})",
+                    backup.display()
+                )
+            })?;
+        }
+        return Err(commit_error)
+            .with_context(|| format!("committing staged output {}", output_dir.display()));
+    }
+    if had_output {
+        let _ = fs::remove_dir_all(&backup);
+    }
+    Ok(())
 }
 
 fn collect_staged_files(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -457,6 +556,149 @@ mod tests {
         let command = spec.command(Path::new("relative/source")).unwrap();
         assert!(Path::new(command[4].split(':').next().unwrap()).is_absolute());
         assert!(Path::new(command[6].split(':').next().unwrap()).is_absolute());
+    }
+
+    #[test]
+    fn container_bind_mount_paths_reject_colons() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = |source: &Path, output_dir: PathBuf, system: &str| {
+            ContainerBuildSpec {
+                image: "debian:stable".into(),
+                runtime: ContainerRuntime::Docker,
+                script: String::new(),
+                output_dir,
+                system: system.into(),
+                has_deps: false,
+            }
+            .command_with_home(source, Some(dir.path()))
+        };
+
+        let error = spec(
+            Path::new("source:with-colon"),
+            dir.path().join("out"),
+            "unknown",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("contains ':'"));
+
+        let error = spec(
+            Path::new("source"),
+            PathBuf::from("out:with-colon"),
+            "unknown",
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("contains ':'"));
+
+        let colon_home = tempfile::Builder::new().prefix("home:").tempdir().unwrap();
+        let error = ContainerBuildSpec {
+            image: "maven:latest".into(),
+            runtime: ContainerRuntime::Docker,
+            script: String::new(),
+            output_dir: dir.path().join("out"),
+            system: "maven".into(),
+            has_deps: false,
+        }
+        .command_with_home(Path::new("source"), Some(colon_home.path()))
+        .unwrap_err();
+        assert!(error.to_string().contains("contains ':'"));
+    }
+
+    #[test]
+    fn commit_staged_dir_replaces_existing_output() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("out");
+        let stage = root.path().join("stage");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("old.txt"), "old").unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("new.txt"), "new").unwrap();
+
+        commit_staged_dir(&stage, &output).unwrap();
+
+        assert!(!output.join("old.txt").exists());
+        assert_eq!(fs::read_to_string(output.join("new.txt")).unwrap(), "new");
+        assert!(!root
+            .path()
+            .join(format!(".arx-dep-backup-{}", std::process::id()))
+            .exists());
+    }
+
+    #[test]
+    fn commit_staged_dir_restores_backup_when_stage_rename_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let output = root.path().join("out");
+        let missing_stage = root.path().join("missing-stage");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("preserved.txt"), "preserved").unwrap();
+
+        assert!(commit_staged_dir(&missing_stage, &output).is_err());
+
+        assert_eq!(
+            fs::read_to_string(output.join("preserved.txt")).unwrap(),
+            "preserved"
+        );
+        assert!(!root
+            .path()
+            .join(format!(".arx-dep-backup-{}", std::process::id()))
+            .exists());
+    }
+
+    #[test]
+    fn host_runner_rejects_absolute_and_parent_traversal_outputs() {
+        let root = tempfile::tempdir().unwrap();
+        for pattern in [
+            "../outside/*".to_string(),
+            root.path().join("absolute-output").display().to_string(),
+        ] {
+            let mut plan = BuildPlan::default();
+            plan.analysis.inferred_commands = vec!["true".into()];
+            plan.analysis.inferred_outputs = vec![pattern.clone()];
+            let error = execute_plan(
+                &plan,
+                root.path(),
+                &BuildOptions {
+                    dry_run: true,
+                    runner: RunnerKind::Host,
+                    ..BuildOptions::default()
+                },
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("host output pattern"));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn host_runner_rejects_output_symlinks_that_escape_source_root() {
+        use std::os::unix::fs::symlink;
+
+        let source = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("payload.bin"), b"outside").unwrap();
+        symlink(
+            outside.path().join("payload.bin"),
+            source.path().join("payload.bin"),
+        )
+        .unwrap();
+
+        let error = collect_host_output_paths(
+            source.path(),
+            &["payload.bin".into()],
+            source.path().join("out").as_path(),
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("outside the source root"));
+    }
+
+    #[test]
+    fn host_output_collection_skips_files_under_existing_output_dir() {
+        let source = tempfile::tempdir().unwrap();
+        let output = source.path().join("out");
+        fs::create_dir(&output).unwrap();
+        fs::write(output.join("old.bin"), b"old output").unwrap();
+
+        let paths = collect_host_output_paths(source.path(), &["out/*".into()], &output).unwrap();
+        assert!(paths.is_empty());
     }
 
     #[test]

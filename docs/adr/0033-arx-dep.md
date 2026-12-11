@@ -33,8 +33,8 @@ that cannot be inferred safely. Its staged outputs may then feed the existing
 mutation is implicit. The default flow must remain understandable in one block:
 
 ```sh
-arx dep --dry-run          # inspect the proposed plan and script
-arx dep                    # build the detected project in a container
+arx dep build . --dry-run  # inspect the proposed plan and script
+arx dep build .            # build the detected project in a container
 arx pack ./arx-pack.toml  # package staged outputs using an existing manifest
 ```
 
@@ -152,15 +152,17 @@ the dry-run plan states that it will occur after the build.
 in a documented stable order, report the chosen engine, and fail with an
 installation hint if neither is usable; never silently fall back to the host.
 The plan identifies the target distribution, image and architecture. The
-container installs the resolved build dependencies inside an ephemeral writable
-container, executes the build there, and exports only declared staged outputs.
-The container is removed on completion or failure. Use a non-privileged build
-user, no privileged mode, host network, host PID namespace, Docker socket,
-credentials or unrelated host mounts. Mount source read-only and build in a
-container-local copy; validate staged outputs and prevent paths or symlinks
+container runs as the target build image's default user so it can install
+resolved dependencies with `apt-get` and write toolchain caches. It mounts
+`~/.cache/arx/dep/*` directories for persistent dependency and compilation
+caches, executes the build in an ephemeral writable container, and exports
+only declared staged outputs. The container is removed on completion or failure.
+Do not use privileged mode, host networking, the host PID namespace, a Docker
+socket, credentials or unrelated host mounts. Mount source read-only and build
+in a container-local copy; validate staged outputs and prevent paths or symlinks
 escaping the output directory. Network access needed for package installation
 and builds is explicit in the plan. Containers reduce host exposure but are not
-a security boundary for hostile code; the engine and build scripts are trusted.
+an isolation boundary for malicious code; the engine and build scripts are trusted.
 
 `--runner host` is an explicit downgrade for environments without a container
 engine: show that commands and dependency installation affect the host and run
