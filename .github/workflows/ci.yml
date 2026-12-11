@@ -50,6 +50,10 @@ jobs:
         env:
           PACK_REQUIRE_REAL_TOOLS: "1"
         run: cargo test --workspace
+      - name: clippy all features
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - name: console feature tests
+        run: cargo test -p artifactx --features console console
       - name: dogfood — arx pack from Cargo.toml
         run: |
           cargo build --release -p artifactx

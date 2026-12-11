@@ -32,6 +32,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
+#[cfg(feature = "console")]
 use include_dir::{include_dir, Dir};
 use metrics_exporter_prometheus::PrometheusHandle;
 use pgp::composed::SignedSecretKey;
@@ -40,6 +41,7 @@ use tower_http::cors::{Any, CorsLayer};
 use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 
+#[cfg(feature = "console")]
 static CONSOLE: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/ui/dist");
 
 const ROLLBACK_ROUTE: &str = "/api/v1/rollback/*target";
@@ -371,14 +373,17 @@ async fn health_handler() -> Json<Health> {
     })
 }
 
+#[cfg(feature = "console")]
 async fn console_index() -> Response {
     console_asset("index.html")
 }
 
+#[cfg(feature = "console")]
 async fn console_asset_handler(AxPath(path): AxPath<String>) -> Response {
     console_asset(&path)
 }
 
+#[cfg(feature = "console")]
 fn console_asset(path: &str) -> Response {
     use std::path::Path;
 
@@ -415,17 +420,20 @@ fn console_asset(path: &str) -> Response {
         .into_response()
 }
 
+#[cfg(feature = "console")]
 async fn console_overview_handler(State(st): State<AppState>) -> Response {
     let root = st.root.clone();
     let cfg = Arc::clone(&st.cfg);
     run_blocking(move || crate::console::overview(&root, &cfg)).await
 }
 
+#[cfg(feature = "console")]
 #[derive(Deserialize)]
 struct ConsoleSearchQuery {
     q: Option<String>,
 }
 
+#[cfg(feature = "console")]
 async fn console_search_handler(
     State(st): State<AppState>,
     Query(q): Query<ConsoleSearchQuery>,
@@ -1230,11 +1238,6 @@ pub async fn serve(
         .route("/api/docs", get(api_docs_handler))
         .route("/api/openapi.yaml", get(openapi_handler))
         .route("/api/v1/health", get(health_handler))
-        .route("/api/v1/ui/overview", get(console_overview_handler))
-        .route("/api/v1/ui/search", get(console_search_handler))
-        .route("/ui", get(console_index))
-        .route("/ui/", get(console_index))
-        .route("/ui/*path", get(console_asset_handler))
         .route("/api/v1/packages", get(list_handler).post(upload_handler))
         .route("/api/v1/packages/:name", delete(delete_handler))
         .route("/api/v1/gc", post(gc_handler))
@@ -1243,6 +1246,16 @@ pub async fn serve(
         .route(HISTORY_ROUTE, get(history_handler))
         .route("/api/v1/import", post(import_handler))
         .route("/api/v1/promote", post(promote_handler));
+
+    #[cfg(feature = "console")]
+    {
+        app = app
+            .route("/api/v1/ui/overview", get(console_overview_handler))
+            .route("/api/v1/ui/search", get(console_search_handler))
+            .route("/ui", get(console_index))
+            .route("/ui/", get(console_index))
+            .route("/ui/*path", get(console_asset_handler));
+    }
 
     if let Some(apt_live) = mounts.apt_live.as_ref() {
         app = app.nest_service(
@@ -1311,15 +1324,21 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::{
-        bad_request, client_target_link, console_asset, err_response, promote_files, redirect_key,
+        bad_request, client_target_link, err_response, promote_files, redirect_key,
         validate_import_url, HISTORY_ROUTE, ROLLBACK_ROUTE,
     };
+
+    #[cfg(feature = "console")]
+    use super::console_asset;
+    #[cfg(feature = "console")]
+    use axum::http::header;
     use axum::{
-        http::{header, Method, StatusCode},
+        http::{Method, StatusCode},
         routing::{get, post},
         Router,
     };
 
+    #[cfg(feature = "console")]
     #[test]
     fn console_asset_serves_index_headers_and_static_assets() {
         let index = console_asset("index.html");

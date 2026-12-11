@@ -1,21 +1,21 @@
 # ArtifactX console
 
-The `arx serve` web console, rendered from A2UI v1.0 messages by
-`@a2ui/react`. The generated bundle is embedded into the `arx` binary with
-`include_dir`; `crates/arx/ui/dist/` is checked in for `cargo install`.
+The optional `arx serve` web console, rendered from A2UI v1.0 messages by
+`@a2ui/react`. Enable the `console` Cargo feature (`--features console`) to
+embed the generated bundle into the `arx` binary with `include_dir`;
+`crates/arx/ui/dist/` is checked in for builds that enable the feature.
 
 ## Build
 
 ```bash
 npm ci --prefix crates/arx/ui
 npm run build --prefix crates/arx/ui
-cargo build -p artifactx
+cargo build -p artifactx --features console
 ```
 
-The `crates/arx/ui/dist/` bundle is checked in so `crates.io` users can
-`cargo install artifactx` without Node; CI rebuilds it before Cargo and the
-release workflow rebuilds it before packaging. `cargo build` fails with an
-instruction if `crates/arx/ui/dist/index.html` is absent.
+The `crates/arx/ui/dist/` bundle is checked in so builds with the `console`
+feature do not need Node; CI rebuilds it before Cargo. Without that feature,
+the binary has no embedded console and does not require the bundle.
 
 ## Develop
 
@@ -24,7 +24,8 @@ npm run dev --prefix crates/arx/ui
 ```
 
 Vite serves the app at `/ui/`; start `arx serve` separately and proxy the API if
-needed. The production build uses `base: "/ui/"`, matching the embedded route.
+needed. The production server must be built with `--features console`. The
+production build uses `base: "/ui/"`, matching the embedded route.
 
 ## Catalog
 

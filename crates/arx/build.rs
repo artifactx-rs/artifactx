@@ -28,7 +28,9 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
 
     watch_git_head(&workspace_root);
-    watch_console_assets(&manifest_dir);
+    if env::var_os("CARGO_FEATURE_CONSOLE").is_some() {
+        watch_console_assets(&manifest_dir);
+    }
 }
 
 fn watch_console_assets(manifest_dir: &Path) {

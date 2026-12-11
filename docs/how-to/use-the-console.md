@@ -1,8 +1,11 @@
 # Use the A2UI console
 
-`arx serve` exposes a read-only console at `/ui`:
+The embedded read-only console at `/ui` is optional and requires the `console`
+Cargo feature. Build the binary with `--features console` or install it with
+`cargo install artifactx --features console` to enable it:
 
 ```bash
+cargo build -p artifactx --features console
 arx serve --root ./repo
 # http://127.0.0.1:8080/ui
 ```

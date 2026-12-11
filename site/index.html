@@ -4,21 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>ArtifactX — build, pack, sign, and serve Linux repos</title>
-  <meta name="description" content="Build source with arx dep, package with arx pack, sign and publish apt/yum metadata, and serve repositories, REST API, and /ui from one static Rust binary.">
+  <meta name="description" content="Build source with arx dep, package with arx pack, sign and publish apt/yum metadata, and serve repositories and a REST API. Add the optional /ui console with --features console.">
   <meta name="robots" content="index,follow">
   <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
   <link rel="canonical" href="__REPO_URL__/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="__REPO_URL__/">
   <meta property="og:title" content="ArtifactX — build, pack, sign, and serve Linux repos">
-  <meta property="og:description" content="Build source, package payloads, sign repository metadata, and serve apt/dnf plus a REST API and /ui console from one static Rust binary.">
+  <meta property="og:description" content="Build source, package payloads, sign repository metadata, and serve apt/dnf plus a REST API. Add the optional /ui console with --features console.">
   <meta property="og:image" content="__REPO_URL__/assets/og.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:site_name" content="ArtifactX">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="ArtifactX — build, pack, sign, and serve Linux repos">
-  <meta name="twitter:description" content="One Rust binary to build source, package payloads, sign metadata, publish, and serve Linux package repositories with a REST API and /ui console.">
+  <meta name="twitter:description" content="One Rust binary to build source, package payloads, sign metadata, publish, and serve Linux repositories with a REST API. The /ui console is optional (--features console).">
   <meta name="twitter:image" content="__REPO_URL__/assets/og.jpg">
   <script type="application/ld+json">
   {
@@ -28,7 +28,7 @@
     "alternateName": "arx",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Linux, macOS",
-    "description": "ArtifactX builds source, packages payloads, creates signed apt and yum repositories, then publishes static files or serves them with a REST API and browser console.",
+    "description": "ArtifactX builds source, packages payloads, creates signed apt and yum repositories, then publishes static files or serves them with a REST API and an optional browser console (--features console).",
     "url": "__REPO_URL__/",
     "codeRepository": "https://github.com/__REPOSITORY__",
     "programmingLanguage": "Rust",
@@ -337,7 +337,7 @@
       <div>
         <span class="eyebrow">Build once. Publish everywhere.</span>
         <h1>Build, pack, sign, and serve Linux repos from one <em>static binary</em>.</h1>
-        <p class="lead">Build source with <code>arx dep</code>, package with <code>arx pack</code>, sign and publish apt/yum metadata, then serve clients, a REST API, and the <code>/ui</code> console — or host the same static files anywhere.</p>
+        <p class="lead">Build source with <code>arx dep</code>, package with <code>arx pack</code>, sign and publish apt/yum metadata, then serve clients, a REST API, and the optional <code>/ui</code> console — or host the same static files anywhere.</p>
         <div class="cta">
           <a class="btn primary" href="#install">Install arx</a>
           <a class="btn" href="https://github.com/__REPOSITORY__/blob/main/README.md">Read the README</a>
@@ -353,7 +353,7 @@
     <section id="install">
       <div class="sect-head">
         <h2>Quickstart</h2>
-        <p>Initialize a repository, build source or add existing packages, publish signed metadata, then open the local console.</p>
+        <p>Initialize a repository, build source or add existing packages, publish signed metadata, then open the local console (build with <code>--features console</code> to include it).</p>
       </div>
       <div class="term" style="margin-top:26px">
         <div class="term-bar"><span class="dot"></span><span class="dot"></span><span class="dot"></span><span class="label">quickstart</span></div>
@@ -446,7 +446,7 @@ arx dep build . --out ./dist</pre>
         <article class="card">
           <span class="tag">Publish &amp; Serve</span>
           <h3>Sign metadata and serve clients</h3>
-          <p>Publish signed apt/yum indexes, then serve apt/dnf, REST API, Prometheus metrics, and the browser console at <code>/ui</code>.</p>
+          <p>Publish signed apt/yum indexes, then serve apt/dnf, REST API, Prometheus metrics, and the optional browser console at <code>/ui</code> (enable with <code>--features console</code>).</p>
           <pre>arx add ./dist --root ./repo
 arx publish --root ./repo
 arx serve --root ./repo
@@ -466,7 +466,7 @@ arx serve --root ./repo
         <div class="fact"><b>Signed metadata</b><span>Clients verify apt <code>InRelease</code> and yum <code>repomd.xml.asc</code> under your key.</span></div>
         <div class="fact"><b>Atomic publish</b><span>Build metadata in staging, validate it, then switch the live state without half-written indexes.</span></div>
         <div class="fact"><b>Rollback built in</b><span>Retain published states and flip back when a release needs to be reverted.</span></div>
-        <div class="fact"><b>Static or served</b><span>One binary serves apt/dnf, REST API, <code>/ui</code>, and <code>/metrics</code>; files also work on static hosting.</span></div>
+        <div class="fact"><b>Static or served</b><span>One binary serves apt/dnf, REST API, optional <code>/ui</code> (<code>--features console</code>), and <code>/metrics</code>; files also work on static hosting.</span></div>
       </div>
     </section>
 
