@@ -387,7 +387,7 @@ fn build_script(deps: &[String], commands: &[String], outputs: &[String]) -> Str
     for o in outputs {
         if let Some(relative) = o.strip_prefix("target/") {
             s.push_str(&format!(
-                "for f in \"${{CARGO_TARGET_DIR:-target}}\"/{} target/{}; do [ -f \"$f\" ] || continue; cp -fP -- \"$f\" /out/; done\n",
+                "for f in \"${{CARGO_TARGET_DIR:-target}}\"/{} target/{}; do [ -f \"$f\" ] || continue; dest=\"/out/${{f##*/}}\"; if [ -e \"$dest\" ] || [ -L \"$dest\" ]; then continue; fi; cp -fP -- \"$f\" /out/; done\n",
                 shell_glob(relative),
                 shell_glob(relative),
             ));
@@ -548,6 +548,9 @@ mod tests {
         let relative = shell_glob("release/my-app");
         assert!(script.contains(&format!("\"${{CARGO_TARGET_DIR:-target}}\"/{relative}")));
         assert!(script.contains(&format!("target/{relative}")));
+        assert!(script.contains(
+            "dest=\"/out/${f##*/}\"; if [ -e \"$dest\" ] || [ -L \"$dest\" ]; then continue; fi;"
+        ));
         assert!(script.matches("cp -fP -- \"$f\" /out/").count() >= 2);
     }
 
