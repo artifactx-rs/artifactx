@@ -86,3 +86,4 @@ How we'd make this better later, and what would trigger that.
 | [0030](0030-nix-guix-packaging-outputs.md) | Nix and Guix packaging outputs from `arx pack` | Accepted |
 | [0031](0031-object-storage-blob-backend.md) | Object-storage blob backend — upload + presigned redirect | Accepted |
 | [0032](0032-a2ui-console.md) | A2UI console for repository operations | Accepted |
+| [0033](0033-arx-dep.md) | Source builds and dependency analysis with `arx dep` | Accepted |
