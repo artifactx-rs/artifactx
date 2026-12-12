@@ -23,6 +23,8 @@
 Install `arx` with `cargo install artifactx` or download a static binary from
 [GitHub Releases](https://github.com/artifactx-rs/artifactx/releases/latest). Then create and serve a repository:
 
+> **Version note:** `arx dep build` requires v0.4.0 or newer. On v0.3.8, skip that command and use `arx add` with existing `.deb` or `.rpm` packages.
+
 ```bash
 # 1. Create a repository and signing key
 arx init ./repo
