@@ -266,30 +266,7 @@ jobs:
   pages:
     needs: release
     if: needs.release.outputs.run_release == 'true'
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.release.outputs.checkout_ref }}
-      - uses: actions/download-artifact@v8
-        with: { name: arx-bin }
-      - run: |
-          chmod +x arx-latest-amd64
-          mkdir -p build
-          cp arx-latest-amd64 build/arx
-
-      - name: Build signed repo → Pages
-        env:
-          ARX_VERSION: ${{ needs.release.outputs.version }}
-          ARX_KEY_PASSPHRASE: ${{ secrets.ARX_KEY_PASSPHRASE }}
-          ARX_SIGNING_KEY: ${{ secrets.ARX_SIGNING_KEY }}
-          PAGES_BASE_URL: ${{ vars.PAGES_BASE_URL }}
-          PAGES_REPOSITORY_NAME: ${{ github.event.repository.name }}
-        run: scripts/build-pages-site.sh
-      - uses: actions/upload-pages-artifact@v5
-        with: { path: public }
-      - id: deployment
-        uses: actions/deploy-pages@v5
+    uses: ./.github/workflows/pages.yml
+    secrets:
+      ARX_KEY_PASSPHRASE: ${{ secrets.ARX_KEY_PASSPHRASE }}
+      ARX_SIGNING_KEY: ${{ secrets.ARX_SIGNING_KEY }}
