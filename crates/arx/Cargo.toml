@@ -34,7 +34,7 @@ rpm = { version = "0.25.1", default-features = false }
 thiserror = "1"
 zstd.workspace = true
 tar.workspace = true
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 goblin = { version = "0.9", default-features = false, features = ["elf32", "elf64", "mach32", "mach64", "endian_fd", "pe32", "pe64", "te", "archive"] }
 
 # Tested version comparators for retention/GC ordering (data-loss-sensitive —
