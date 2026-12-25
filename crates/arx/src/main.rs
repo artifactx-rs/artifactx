@@ -2157,64 +2157,6 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn human_bytes_formats_correctly() {
-        assert_eq!(human_bytes(0), "0 B");
-        assert_eq!(human_bytes(512), "512 B");
-        assert_eq!(human_bytes(1024), "1.0 KiB");
-        assert_eq!(human_bytes(1536), "1.5 KiB");
-        assert_eq!(human_bytes(1048576), "1.0 MiB");
-        assert_eq!(human_bytes(1073741824), "1.0 GiB");
-    }
-
-    #[test]
-    fn target_link_rejects_path_traversal() {
-        let root = Path::new("/repo");
-        let cfg = Config::default();
-        assert!(target_link(root, &cfg, "../escape").is_err());
-        assert!(target_link(root, &cfg, "C:escape").is_err());
-        assert!(target_link(root, &cfg, "CON").is_err());
-        assert!(target_link(root, &cfg, "repo/../../escape").is_err());
-        assert_eq!(
-            target_link(root, &cfg, "myrepo/x86_64").unwrap(),
-            root.join("yum/myrepo/x86_64/repodata")
-        );
-    }
-
-    #[test]
-    fn all_targets_skips_legacy_invalid_names() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        std::fs::create_dir_all(root.join("apt/dists/stable")).unwrap();
-        std::fs::create_dir_all(root.join("apt/dists/main.")).unwrap();
-        std::fs::create_dir_all(root.join("yum/myrepo/x86_64")).unwrap();
-        std::fs::create_dir_all(root.join("yum/CON/x86_64")).unwrap();
-        std::fs::create_dir_all(root.join("yum/myrepo/C:escape")).unwrap();
-
-        let cfg = Config::default();
-        assert_eq!(all_targets(root, &cfg), vec!["stable", "myrepo/x86_64"]);
-    }
-
-    #[test]
-    fn yum_history_targets_respect_configured_base_dir() {
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path();
-        let mut cfg = Config::default();
-        cfg.yum.base_dir = "rpmrepos".to_string();
-        std::fs::create_dir_all(root.join("rpmrepos/myrepo/x86_64")).unwrap();
-
-        assert_eq!(
-            target_link(root, &cfg, "myrepo/x86_64").unwrap(),
-            root.join("rpmrepos/myrepo/x86_64/repodata")
-        );
-        assert_eq!(all_targets(root, &cfg), vec!["myrepo/x86_64"]);
-    }
-}
-
 fn report_skipped(skipped: &[arx_debrepo::SkippedDeb]) {
     eprintln!("WARNING: skipped {} package(s):", skipped.len());
     for s in skipped {
@@ -3007,4 +2949,62 @@ async fn cmd_push(args: &cli::PushArgs) -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn human_bytes_formats_correctly() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(512), "512 B");
+        assert_eq!(human_bytes(1024), "1.0 KiB");
+        assert_eq!(human_bytes(1536), "1.5 KiB");
+        assert_eq!(human_bytes(1048576), "1.0 MiB");
+        assert_eq!(human_bytes(1073741824), "1.0 GiB");
+    }
+
+    #[test]
+    fn target_link_rejects_path_traversal() {
+        let root = Path::new("/repo");
+        let cfg = Config::default();
+        assert!(target_link(root, &cfg, "../escape").is_err());
+        assert!(target_link(root, &cfg, "C:escape").is_err());
+        assert!(target_link(root, &cfg, "CON").is_err());
+        assert!(target_link(root, &cfg, "repo/../../escape").is_err());
+        assert_eq!(
+            target_link(root, &cfg, "myrepo/x86_64").unwrap(),
+            root.join("yum/myrepo/x86_64/repodata")
+        );
+    }
+
+    #[test]
+    fn all_targets_skips_legacy_invalid_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir_all(root.join("apt/dists/stable")).unwrap();
+        std::fs::create_dir_all(root.join("apt/dists/main.")).unwrap();
+        std::fs::create_dir_all(root.join("yum/myrepo/x86_64")).unwrap();
+        std::fs::create_dir_all(root.join("yum/CON/x86_64")).unwrap();
+        std::fs::create_dir_all(root.join("yum/myrepo/C:escape")).unwrap();
+
+        let cfg = Config::default();
+        assert_eq!(all_targets(root, &cfg), vec!["stable", "myrepo/x86_64"]);
+    }
+
+    #[test]
+    fn yum_history_targets_respect_configured_base_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let mut cfg = Config::default();
+        cfg.yum.base_dir = "rpmrepos".to_string();
+        std::fs::create_dir_all(root.join("rpmrepos/myrepo/x86_64")).unwrap();
+
+        assert_eq!(
+            target_link(root, &cfg, "myrepo/x86_64").unwrap(),
+            root.join("rpmrepos/myrepo/x86_64/repodata")
+        );
+        assert_eq!(all_targets(root, &cfg), vec!["myrepo/x86_64"]);
+    }
 }
