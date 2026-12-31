@@ -175,9 +175,34 @@ fn copy_flat_rpm(src: &Path, dest_dir: &Path) -> Result<()> {
             dest.display()
         );
     }
-    std::fs::copy(src, &dest)
+    link_or_copy(src, &dest)
+}
+
+/// Put `src` at `dest` without using disk space for a second copy, if possible.
+///
+/// A hard link is a second name for the same file. It works only inside one
+/// filesystem, and some systems forbid it, so any failure falls back to a copy.
+/// Both names share their content: whoever replaces a package in the pool must
+/// create a new file and rename it, never write into the old one.
+fn link_or_copy(src: &Path, dest: &Path) -> Result<()> {
+    // Linking a symlink would export the symlink itself, not its content.
+    let is_symlink = std::fs::symlink_metadata(src)
+        .with_context(|| format!("stat {}", src.display()))?
+        .file_type()
+        .is_symlink();
+    if !is_symlink && std::fs::hard_link(src, dest).is_ok() {
+        return Ok(());
+    }
+    std::fs::copy(src, dest)
         .with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
     Ok(())
+}
+
+pub(crate) fn is_package(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|e| e.to_str()),
+        Some("deb" | "rpm")
+    )
 }
 
 fn sha256_file(path: &Path) -> Result<String> {
@@ -240,6 +265,9 @@ fn copy_tree(src: &Path, dest: &Path) -> Result<()> {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating {}", parent.display()))?;
         }
+        if is_package(src) {
+            return link_or_copy(src, dest);
+        }
         std::fs::copy(src, dest)
             .with_context(|| format!("copying {} to {}", src.display(), dest.display()))?;
         Ok(())
@@ -266,7 +294,9 @@ fn should_skip_export_entry(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    name == ".states" || name == ".arx-manifest.toml" || name.ends_with(".staging")
+    // Unfinished `arx add` or upload files, possibly left behind by a crash.
+    let is_incoming = name.starts_with('.') && name.contains("incoming-");
+    is_incoming || name == ".states" || name == ".arx-manifest.toml" || name.ends_with(".staging")
 }
 
 fn materialize_symlink_dir(path: &Path) -> Result<()> {

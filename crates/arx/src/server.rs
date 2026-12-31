@@ -1113,7 +1113,8 @@ fn ingest(
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
             // Replace the pool file atomically: a partially written upload must
             // not leave a truncated package where a valid one used to be.
-            let tmp = dir.join(format!(".incoming-{filename}"));
+            // The name must not end in .deb: a leftover would be indexed as a package.
+            let tmp = dir.join(format!(".{filename}.incoming-{}", std::process::id()));
             std::fs::write(&tmp, &body).context("writing uploaded .deb")?;
             std::fs::rename(&tmp, &dest).context("moving uploaded .deb")?;
             crate::hooks::run(
@@ -1149,7 +1150,7 @@ fn ingest(
             let repo = client_scope_name(&repo, "yum repo")?;
             let yum = st.cfg.checked_yum_base(&st.root)?;
             std::fs::create_dir_all(&yum).with_context(|| format!("creating {}", yum.display()))?;
-            let tmp = yum.join(format!(".incoming-{filename}"));
+            let tmp = yum.join(format!(".{filename}.incoming-{}", std::process::id()));
             std::fs::write(&tmp, &body).context("writing uploaded .rpm")?;
             let arch = {
                 let mut r = crate::createrepo_rs::rpm::RpmReader::open(&tmp)

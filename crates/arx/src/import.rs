@@ -545,7 +545,7 @@ fn write_verified_rpm_to_arch_dir(
     verify_size(location, size, body.len())?;
     verify_checksum(location, checksum, body)?;
 
-    let tmp = repo_dir.join(format!(".incoming-{name}"));
+    let tmp = repo_dir.join(format!(".{name}.incoming-import"));
     if tmp.exists() {
         std::fs::remove_file(&tmp).with_context(|| format!("removing stale {}", tmp.display()))?;
     }

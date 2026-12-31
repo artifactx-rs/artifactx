@@ -168,7 +168,11 @@ fn start_static_server(root: PathBuf) -> StaticServer {
     let handle = thread::spawn(move || {
         while !stop_thread.load(Ordering::SeqCst) {
             match listener.accept() {
-                Ok((mut stream, _)) => serve_one(&root, &mut stream),
+                Ok((mut stream, _)) => {
+                    // macOS hands the listener's non-blocking mode on to the stream.
+                    stream.set_nonblocking(false).unwrap();
+                    serve_one(&root, &mut stream)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                     thread::sleep(Duration::from_millis(10));
                 }
@@ -460,6 +464,218 @@ fn cutover_exports_validates_and_switches_live_symlink() {
             .is_symlink(),
         "second cutover should leave a rollback pointer"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn cutover_links_packages_and_replacing_one_keeps_the_live_export() {
+    use std::os::unix::fs::MetadataExt;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let live = tmp.path().join("public/deb");
+    let deb = tmp.path().join("linked_1.0-1_amd64.deb");
+    let repo_arg = repo.to_str().unwrap();
+    arx_ok(&["init", repo_arg, "--no-key"]);
+    let add = || arx_ok(&["add", deb.to_str().unwrap(), "--root", repo_arg]);
+    let cutover = || {
+        arx_ok(&[
+            "cutover",
+            "--root",
+            repo_arg,
+            "--apt-live",
+            live.to_str().unwrap(),
+        ])
+    };
+
+    write_deb(&deb, "linked", "1.0-1", "amd64");
+    add();
+    cutover();
+    let exported = live.join("pool/main/linked_1.0-1_amd64.deb");
+    let pooled = repo.join("apt/pool/main/linked_1.0-1_amd64.deb");
+    let old_bytes = std::fs::read(&exported).unwrap();
+    assert_eq!(
+        std::fs::metadata(&exported).unwrap().ino(),
+        std::fs::metadata(&pooled).unwrap().ino(),
+        "the export should be a hard link to the pool, not a copy"
+    );
+
+    // Same file name, other content.
+    write_deb(&deb, "linked", "2.0-1", "amd64");
+    add();
+    assert_ne!(std::fs::read(&pooled).unwrap(), old_bytes);
+    assert_eq!(
+        std::fs::read(&exported).unwrap(),
+        old_bytes,
+        "adding a package must not change what is live before the next cutover"
+    );
+    cutover();
+    assert_ne!(std::fs::read(&exported).unwrap(), old_bytes);
+}
+
+#[cfg(unix)]
+#[test]
+fn cutover_with_new_dates_keeps_the_displaced_export_for_one_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deb = tmp.path().join("dates_1.0-1_amd64.deb");
+    write_deb(&deb, "dates", "1.0-1", "amd64");
+    arx_ok(&[
+        "init",
+        tmp.path().join("repo").to_str().unwrap(),
+        "--no-key",
+    ]);
+    arx_ok(&[
+        "add",
+        deb.to_str().unwrap(),
+        "--root",
+        tmp.path().join("repo").to_str().unwrap(),
+    ]);
+    // A live path without a directory is relative to the working directory.
+    let cutover = |live: &str| {
+        std::thread::sleep(Duration::from_secs(1));
+        let status = common::arx_command()
+            .current_dir(tmp.path())
+            .args(["cutover", "--root", "repo", "--apt-live", live])
+            .args(["--staging-dir", "./cutovers", "--keep-cutovers", "0"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::canonicalize(tmp.path().join(live)).unwrap()
+    };
+    let first = cutover("deb");
+    let second = cutover("deb");
+    assert_ne!(first, second, "apt must serve the new dates");
+    assert!(first.exists(), "mirrors may still be reading it");
+    let third = cutover("deb");
+    assert!(!first.exists());
+    assert!(second.exists() && third.exists());
+
+    // With a directory, the link must still lead to the export; so must one made by hand.
+    let live = tmp.path().join("public/deb");
+    let current = cutover("./public/deb");
+    assert!(current.join("dists").exists());
+    std::fs::remove_file(&live).unwrap();
+    let version = current.parent().unwrap().file_name().unwrap();
+    let by_hand = Path::new("../cutovers").join(version).join("deb");
+    std::os::unix::fs::symlink(by_hand, &live).unwrap();
+    cutover("./public/deb");
+    assert!(current.exists(), "the displaced export stays for one run");
+}
+
+#[cfg(unix)]
+#[test]
+fn cutover_without_changes_keeps_live_and_rollback() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path().join("repo");
+    let repo_arg = repo.to_str().unwrap();
+    let apt_live = tmp.path().join("public/deb");
+    let yum_live = tmp.path().join("public/repo");
+    let staging = tmp.path().join("cutovers");
+    let payload = tmp.path().join("payload.sh");
+    let manifest = tmp.path().join("rpm.toml");
+    let dist = tmp.path().join("dist");
+    std::fs::write(&payload, "#!/bin/sh\n").unwrap();
+    let add = |version: &str| {
+        let deb = tmp.path().join(format!("same_{version}_amd64.deb"));
+        write_deb(&deb, "same", version, "amd64");
+        arx_ok(&["add", deb.to_str().unwrap(), "--root", repo_arg]);
+        write_pack_manifest(&manifest, &payload, "same-rpm", version);
+        arx_ok(&[
+            "pack",
+            manifest.to_str().unwrap(),
+            "--rpm",
+            "--add",
+            "--root",
+            repo_arg,
+            "--out",
+            dist.to_str().unwrap(),
+        ]);
+        arx_ok(&["publish", "--root", repo_arg]);
+    };
+    // Where live and rollback point, for apt and yum, and how many exports exist.
+    let cutover = || {
+        arx_ok(&[
+            "cutover",
+            "--no-publish",
+            "--root",
+            repo_arg,
+            "--apt-live",
+            apt_live.to_str().unwrap(),
+            "--yum-flat-live",
+            yum_live.to_str().unwrap(),
+            "--staging-dir",
+            staging.to_str().unwrap(),
+        ]);
+        let target = |link: &Path| std::fs::read_link(link).ok();
+        (
+            [
+                target(&apt_live),
+                target(&apt_live.with_extension("previous")),
+            ],
+            [
+                target(&yum_live),
+                target(&yum_live.with_extension("previous")),
+            ],
+            std::fs::read_dir(&staging).unwrap().count(),
+        )
+    };
+
+    arx_ok(&["init", repo_arg]);
+    add("1.0.0");
+    let first = cutover();
+    add("2.0.0");
+    let second = cutover();
+    assert_eq!(second.0[1], first.0[0]);
+    assert_eq!(second.1[1], first.1[0]);
+
+    assert_eq!(cutover(), second, "nothing changed, so nothing may move");
+
+    // A damaged live signature must be replaced, although no package changed.
+    std::fs::write(yum_live.join("repodata/repomd.xml.asc"), "broken").unwrap();
+    let repaired = cutover();
+    assert_eq!(repaired.0, second.0, "apt did not change");
+    assert_ne!(repaired.1[0], second.1[0], "yum must switch");
+    assert_eq!(repaired.1[1], second.1[1], "same packages, same rollback");
+
+    // The same goes for a signature made with a key that is no longer in use.
+    arx_ok(&["key", "rotate", "--root", repo_arg]);
+    let rotated = cutover();
+    assert_ne!(
+        rotated.1[0], repaired.1[0],
+        "yum must switch to the new key"
+    );
+    assert_eq!(rotated.1[1], second.1[1], "same packages, same rollback");
+
+    // Publishing renews the apt dates: go live with them, but keep the rollback version.
+    std::thread::sleep(Duration::from_secs(1));
+    arx_ok(&["publish", "--root", repo_arg]);
+    let renewed = cutover();
+    assert_ne!(renewed.0[0], rotated.0[0], "apt must serve the new dates");
+    assert_eq!(renewed.0[1], second.0[1], "same packages, same rollback");
+
+    // A run for yum alone must not remove the export that apt is serving.
+    for version in ["3.0.0", "4.0.0"] {
+        add(version);
+        arx_ok(&[
+            "cutover",
+            "--root",
+            repo_arg,
+            "--yum-flat-live",
+            yum_live.to_str().unwrap(),
+            "--staging-dir",
+            staging.to_str().unwrap(),
+            "--keep-cutovers",
+            "0",
+        ]);
+    }
+    assert!(apt_live.join("dists/stable/Release").exists());
+
+    // Leftovers of an interrupted add stay out of the export.
+    std::fs::write(repo.join("apt/pool/main/.x.deb.incoming-1"), "x").unwrap();
+    add("5.0.0");
+    cutover();
+    assert!(apt_live.join("pool/main/same_5.0.0_amd64.deb").exists());
+    assert!(!apt_live.join("pool/main/.x.deb.incoming-1").exists());
 }
 
 #[test]

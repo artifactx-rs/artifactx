@@ -152,10 +152,10 @@ impl PackageFileEntry {
             && self.source_changed_ns == fp.changed_ns
     }
 
+    /// The change time is left out: exports add and remove hard links to pool files,
+    /// which updates it although the content is the same.
     pub fn matches_dest(&self, fp: FileFingerprint) -> bool {
-        self.dest_size == fp.size
-            && self.dest_modified_ns == fp.modified_ns
-            && self.dest_changed_ns == fp.changed_ns
+        self.dest_size == fp.size && self.dest_modified_ns == fp.modified_ns
     }
 }
 
@@ -265,4 +265,24 @@ fn changed_time_ns(meta: &std::fs::Metadata) -> u128 {
 #[cfg(not(unix))]
 fn changed_time_ns(_meta: &std::fs::Metadata) -> u128 {
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hard_linking_a_pool_file_keeps_its_cache_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.deb");
+        std::fs::write(&file, "a").unwrap();
+        let before = fingerprint(&file).unwrap();
+        let mut cache = PackageFileCache::default();
+        cache.update(before, &file, before, String::new());
+
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::hard_link(&file, dir.path().join("export.deb")).unwrap();
+        let after = fingerprint(&file).unwrap();
+        assert!(cache.get(&file).unwrap().matches_dest(after));
+    }
 }

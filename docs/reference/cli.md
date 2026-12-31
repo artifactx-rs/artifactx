@@ -424,7 +424,7 @@ ordinary directories are refused so one-time migrations stay explicit.
 
 - `--apt-live <PATH>`: live apt path to switch to the staged `deb` export. Defaults to [`[publish].apt_live`](config.md#publish).
 - `--yum-flat-live <PATH>`: live flat yum path to switch to the staged `repo` export. Defaults to [`[publish].yum_flat_live`](config.md#publish).
-- `--staging-dir <DIR>`: parent directory for versioned cutover exports. Defaults to `[publish].staging_dir`, else near the first live path.
+- `--staging-dir <DIR>`: parent directory for versioned cutover exports. Cleanup knows only the live paths of this run and links next to them, so live paths in different directories need separate staging directories. Defaults to `[publish].staging_dir`, else near the first live path.
 - `--keep-cutovers <N>`: after a successful live switch, keep `N` old unreferenced cutover export directories. Current live and `<live>.previous` targets are always retained. Defaults to `[publish].keep_cutovers`, else `2`.
 - `--repo <REPO>`: yum repo name to export. Defaults to `[yum].repo`.
 - `--arch <ARCH>`: limit yum export to one or more architectures.
@@ -433,8 +433,12 @@ ordinary directories are refused so one-time migrations stay explicit.
 - `--require-signed-rpms`: fail if any staged RPM payload is unsigned. This is separate from signed yum repository metadata (`repomd.xml.asc`).
 - `--passphrase-file <FILE>`: unlock encrypted signing key.
 
-A successful second and later cutover leaves `<live>.previous` pointing to the
-previous live target for rollback. Retention cleanup never removes the current
+When the packages or indexes changed, a cutover leaves `<live>.previous` pointing to
+the previous live target for rollback. When only dates or signatures are newer, the
+live path is switched but `<live>.previous` stays on the last different version. That
+version can be past its apt `Valid-Until`, so publish again after a rollback. When
+nothing changed, both stay and the staged export is removed after the `post_export`
+hook, so a hook must not use the staged path in the background. Retention cleanup never removes the current
 live target or that rollback target; set `--keep-cutovers 0` to keep only those
 protected exports.
 
