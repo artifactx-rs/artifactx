@@ -1113,7 +1113,8 @@ fn ingest(
             std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
             // Replace the pool file atomically: a partially written upload must
             // not leave a truncated package where a valid one used to be.
-            let tmp = dir.join(format!(".incoming-{filename}"));
+            // The name must not end in .deb: a leftover would be indexed as a package.
+            let tmp = dir.join(format!(".{filename}.incoming-{}", std::process::id()));
             std::fs::write(&tmp, &body).context("writing uploaded .deb")?;
             std::fs::rename(&tmp, &dest).context("moving uploaded .deb")?;
             crate::hooks::run(

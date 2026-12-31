@@ -27,7 +27,8 @@ pub struct CutoverOptions {
 
 #[derive(Debug)]
 pub struct CutoverReport {
-    pub staging_root: PathBuf,
+    /// `None` when nothing changed and the staged export was removed again.
+    pub staging_root: Option<PathBuf>,
     pub lines: Vec<String>,
 }
 
@@ -165,20 +166,32 @@ pub fn run(
     if opts.dry_run {
         lines.push("dry-run: live pointers were not changed".to_string());
         return Ok(CutoverReport {
-            staging_root: version_root,
+            staging_root: Some(version_root),
             lines,
         });
     }
 
-    if let Some(live) = &opts.apt_live {
-        let target = version_root.join("deb");
-        let previous = switch_live(live, &target)?;
-        lines.push(cutover_line("apt live", live, &target, previous.as_deref()));
+    let mut switched = false;
+    for (label, live, target) in [
+        ("apt live", &opts.apt_live, version_root.join("deb")),
+        ("yum live", &opts.yum_flat_live, version_root.join("repo")),
+    ] {
+        let Some(live) = live else { continue };
+        let change = compare_exports(&target, live, key);
+        if change == Change::None {
+            lines.push(format!("{label}: {} unchanged, kept", live.display()));
+            continue;
+        }
+        // Without new content the old export would only be a duplicate, so keep pointing
+        // rollback at the version before it.
+        let previous = switch_live(live, &target, change == Change::Content)?;
+        lines.push(cutover_line(label, live, &target, previous.as_deref()));
+        switched = true;
     }
-    if let Some(live) = &opts.yum_flat_live {
-        let target = version_root.join("repo");
-        let previous = switch_live(live, &target)?;
-        lines.push(cutover_line("yum live", live, &target, previous.as_deref()));
+    if !switched {
+        std::fs::remove_dir_all(&version_root)
+            .with_context(|| format!("removing {}", version_root.display()))?;
+        lines.push("cutover staging: removed, nothing changed".to_string());
     }
 
     let removed = prune_staging_exports(opts, &staging_root, &version_root)?;
@@ -189,9 +202,105 @@ pub fn run(
     }
 
     Ok(CutoverReport {
-        staging_root: version_root,
+        staging_root: switched.then_some(version_root),
         lines,
     })
+}
+
+/// How a new export differs from the live one.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Change {
+    /// The live export is as good as the new one.
+    None,
+    /// Same packages and indexes, but newer dates or signatures.
+    Metadata,
+    Content,
+}
+
+/// Any doubt (missing file, read error) means `Content`, which leads to a normal switch.
+#[cfg(unix)]
+fn compare_exports(new: &Path, live: &Path, key: Option<&SignedSecretKey>) -> Change {
+    if !live.is_symlink() {
+        return Change::Content; // `switch_live` explains what is wrong with it.
+    }
+    let (Some(files), Some(live_files)) = (export_files(new), export_files(live)) else {
+        return Change::Content;
+    };
+    if files != live_files {
+        return Change::Content;
+    }
+    files
+        .iter()
+        .map(|file| compare_files(file, &new.join(file), &live.join(file), key))
+        .max()
+        .unwrap_or(Change::Content)
+}
+
+#[cfg(unix)]
+fn compare_files(file: &Path, new: &Path, live: &Path, key: Option<&SignedSecretKey>) -> Change {
+    use std::os::unix::fs::MetadataExt;
+
+    if export::is_package(file) {
+        // Hard links to the same pool file. Copies count as changed, which is safe.
+        return match (std::fs::metadata(new), std::fs::metadata(live)) {
+            (Ok(a), Ok(b)) if (a.dev(), a.ino()) == (b.dev(), b.ino()) => Change::None,
+            _ => Change::Content,
+        };
+    }
+    let (Ok(new_bytes), Ok(live_bytes)) = (std::fs::read(new), std::fs::read(live)) else {
+        return Change::Content;
+    };
+    if new_bytes == live_bytes {
+        return Change::None;
+    }
+    let same_without = |fields: &[&str]| {
+        let rest = |bytes: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(bytes)
+                .lines()
+                .filter(|line| !fields.iter().any(|f| line.trim_start().starts_with(f)))
+                .map(str::to_string)
+                .collect()
+        };
+        rest(&new_bytes) == rest(&live_bytes)
+    };
+    match file.file_name().and_then(|name| name.to_str()) {
+        // yum clients do not need a newer build time.
+        Some("repomd.xml") if same_without(&["<revision>", "<timestamp>"]) => Change::None,
+        // Every signature differs, so check that the live one is still good.
+        Some("repomd.xml.asc") => {
+            let signed = std::fs::read(live.with_extension("")).unwrap_or_default();
+            let armored = String::from_utf8_lossy(&live_bytes);
+            if key.is_some_and(|key| crate::signing::is_signed_by(key, &armored, &signed)) {
+                Change::None
+            } else {
+                Change::Metadata
+            }
+        }
+        // apt clients do: they refuse a Release after its Valid-Until.
+        Some("Release") if same_without(&["Date:", "Valid-Until:"]) => Change::Metadata,
+        // Signatures over Release, which is compared by itself.
+        Some("InRelease" | "Release.gpg") => Change::Metadata,
+        _ => Change::Content,
+    }
+}
+
+#[cfg(not(unix))]
+fn compare_exports(_new: &Path, _live: &Path, _key: Option<&SignedSecretKey>) -> Change {
+    Change::Content
+}
+
+/// Sorted relative paths of all files in an export; `None` if it cannot be read.
+#[cfg(unix)]
+fn export_files(root: &Path) -> Option<Vec<PathBuf>> {
+    let root = root.canonicalize().ok()?;
+    let mut files = Vec::new();
+    for entry in WalkDir::new(&root).sort_by_file_name() {
+        let entry = entry.ok()?;
+        if !entry.file_type().is_dir() {
+            files.push(entry.path().strip_prefix(&root).ok()?.to_path_buf());
+        }
+    }
+    Some(files)
 }
 
 fn prune_staging_exports(
@@ -204,6 +313,16 @@ fn prune_staging_exports(
     for live in [&opts.apt_live, &opts.yum_flat_live].into_iter().flatten() {
         push_live_target(&mut protected, live)?;
         push_live_target(&mut protected, &live.with_extension("previous"))?;
+        // Other live links next to this one may use the same staging directory.
+        let parent = live.parent().unwrap_or_else(|| Path::new("."));
+        for entry in
+            std::fs::read_dir(parent).with_context(|| format!("reading {}", parent.display()))?
+        {
+            let path = entry?.path();
+            if path.is_symlink() {
+                push_live_target(&mut protected, &path)?;
+            }
+        }
     }
 
     let mut candidates = Vec::new();
@@ -220,6 +339,12 @@ fn prune_staging_exports(
             continue;
         };
         if !name.starts_with("cutover-") || !path.is_dir() || is_protected(&path, &protected) {
+            continue;
+        }
+        // This run does not know where the other format is live, so leave its exports alone.
+        if (opts.apt_live.is_none() && path.join("deb").exists())
+            || (opts.yum_flat_live.is_none() && path.join("repo").exists())
+        {
             continue;
         }
         candidates.push((name.to_string(), path));
@@ -379,7 +504,7 @@ fn cutover_line(label: &str, live: &Path, target: &Path, previous: Option<&Path>
 }
 
 #[cfg(unix)]
-fn switch_live(live: &Path, target: &Path) -> Result<Option<PathBuf>> {
+fn switch_live(live: &Path, target: &Path, keep_old: bool) -> Result<Option<PathBuf>> {
     use std::os::unix::fs::symlink;
 
     let parent = live.parent().unwrap_or_else(|| Path::new("."));
@@ -406,6 +531,9 @@ fn switch_live(live: &Path, target: &Path) -> Result<Option<PathBuf>> {
     std::fs::rename(&tmp, live)
         .with_context(|| format!("renaming {} to {}", tmp.display(), live.display()))?;
 
+    if !keep_old {
+        return Ok(None);
+    }
     if let Some(prev) = &previous {
         let rollback = live.with_extension("previous");
         let rollback_tmp = parent.join(format!(".{name}.previous-{}", std::process::id()));
@@ -428,6 +556,6 @@ fn switch_live(live: &Path, target: &Path) -> Result<Option<PathBuf>> {
 }
 
 #[cfg(not(unix))]
-fn switch_live(_live: &Path, _target: &Path) -> Result<Option<PathBuf>> {
+fn switch_live(_live: &Path, _target: &Path, _keep_old: bool) -> Result<Option<PathBuf>> {
     bail!("cutover live switching currently requires Unix symlinks")
 }

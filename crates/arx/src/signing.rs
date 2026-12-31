@@ -123,6 +123,13 @@ pub fn detached_sign(key: &SignedSecretKey, passphrase: &str, data: &[u8]) -> Re
         .context("armoring detached signature")
 }
 
+/// Whether `armored` is a valid signature of `data` made with `key`.
+#[cfg(unix)] // Only the unix cutover compares exports.
+pub fn is_signed_by(key: &SignedSecretKey, armored: &str, data: &[u8]) -> bool {
+    StandaloneSignature::from_string(armored)
+        .is_ok_and(|(signature, _)| signature.verify(&key.public_key(), data).is_ok())
+}
+
 /// Produce an inline **cleartext** signed message over `text`.
 ///
 /// Used for apt `InRelease`. The signature version adapts to the key version

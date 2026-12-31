@@ -41,6 +41,9 @@ place without switching live pointers.
 - Existing public URL contracts can be preserved by pointing the live symlink at
   the latest versioned export.
 - Rollback is fast when the previous pointer exists.
+- Repeating a cutover does not replace the rollback version with a duplicate: the
+  previous pointer moves only when packages or indexes changed. The live pointer also
+  moves for a newer apt `Date`/`Valid-Until` or a new signature. Hooks always run.
 - RPM package signature policy is explicit and separate from repository metadata
   signing.
 - Downstream replication remains outside ArtifactX core; lifecycle hooks can

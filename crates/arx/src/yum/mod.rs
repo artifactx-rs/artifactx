@@ -158,9 +158,12 @@ fn apply_shared_href(package: &mut Package, path: &Path, hrefs: &HashMap<PathBuf
 }
 
 pub(crate) fn scan_rpms(dir: &Path) -> Result<Vec<PathBuf>> {
-    Ok(DirectoryWalker::new(dir)
+    let mut rpms: Vec<_> = DirectoryWalker::new(dir)
         .with_context(|| format!("scanning {}", dir.display()))?
-        .collect())
+        .collect();
+    // The filesystem lists files in any order.
+    rpms.sort();
+    Ok(rpms)
 }
 
 fn cache_is_fresh(dir: &Path, rpms: &[PathBuf], hrefs: &HashMap<PathBuf, String>) -> Result<bool> {
@@ -236,6 +239,8 @@ fn parse_rpms_with_paths(rpms: &[PathBuf]) -> Result<Vec<(PathBuf, Package)>> {
         }
     }
     pool.join();
+    // Workers finish in any order; the same RPMs must give the same index.
+    packages.sort_by(|(a, _), (b, _)| a.cmp(b));
     Ok(packages)
 }
 
@@ -562,4 +567,42 @@ fn save_yum_manifest(dir: &Path, packages: &[YumPackageMetadata], keep: &HashSet
     }
     manifest.retain(keep);
     let _ = manifest.save(dir);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parsed_packages_keep_the_file_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let payload = dir.path().join("payload");
+        for i in 0..16 {
+            // The first package is by far the largest, so its worker finishes late.
+            let size = if i == 0 { 8 << 20 } else { 16 };
+            std::fs::write(&payload, vec![0u8; size]).unwrap();
+            let manifest = arx_pack::Manifest::from_toml_str(&format!(
+                r#"
+                name = "p{i:02}"
+                version = "1"
+                arch = "x86_64"
+                maintainer = "T <t@localhost>"
+                description = "t"
+                license = "MIT"
+                [[files]]
+                source = "{}"
+                dest = "/p"
+                mode = "0644"
+                "#,
+                payload.display()
+            ))
+            .unwrap();
+            arx_pack::build_rpm(&manifest, dir.path()).unwrap();
+        }
+        let rpms = scan_rpms(dir.path()).unwrap();
+        assert_eq!(rpms.len(), 16);
+        let parsed = parse_rpms_with_paths(&rpms).unwrap();
+        let order: Vec<_> = parsed.into_iter().map(|(path, _)| path).collect();
+        assert_eq!(order, rpms);
+    }
 }

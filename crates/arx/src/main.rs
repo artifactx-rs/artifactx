@@ -370,7 +370,9 @@ fn cmd_cutover(args: &cli::CutoverArgs) -> Result<()> {
         key.as_ref(),
         &passphrase,
     )?;
-    println!("cutover staging: {}", report.staging_root.display());
+    if let Some(path) = &report.staging_root {
+        println!("cutover staging: {}", path.display());
+    }
     for line in report.lines {
         println!("{line}");
     }
@@ -641,6 +643,22 @@ fn add_to_pool(
     Ok((dest, decision))
 }
 
+/// Copy `source` to a new file next to `dest`, then rename it into place.
+///
+/// Published exports may be hard links to the old `dest`. Writing into it would
+/// change them too; a rename leaves their content alone.
+fn replace_file(source: &Path, dest: &Path) -> Result<()> {
+    let name = dest.file_name().and_then(|n| n.to_str()).unwrap_or("pkg");
+    let tmp = dest.with_file_name(format!(".{name}.incoming-{}", std::process::id()));
+    let result = std::fs::copy(source, &tmp)
+        .and_then(|_| std::fs::rename(&tmp, dest))
+        .with_context(|| format!("copying {} to {}", source.display(), dest.display()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
 fn copy_package_with_cache(
     source: &Path,
     dest: &Path,
@@ -668,7 +686,7 @@ fn copy_package_with_cache(
         }
     }
 
-    std::fs::copy(source, dest).with_context(|| format!("copying {}", source.display()))?;
+    replace_file(source, dest)?;
     let dest_fp = cache::fingerprint(dest)?;
     let source_hash = cache::content_digest_file(source)?;
     cache.update(source_fp, dest, dest_fp, source_hash);
@@ -1063,7 +1081,9 @@ fn publish_dir_publish(root: &Path, cfg: &Config, args: &cli::PublishDirArgs) ->
             key.as_ref(),
             &passphrase,
         )?;
-        println!("publish-dir staging: {}", report.staging_root.display());
+        if let Some(path) = &report.staging_root {
+            println!("publish-dir staging: {}", path.display());
+        }
         for line in report.lines {
             println!("{line}");
         }
@@ -2002,7 +2022,9 @@ async fn cmd_publish(args: &cli::PublishArgs) -> Result<()> {
             key.as_ref(),
             &passphrase,
         )?;
-        println!("publish staging: {}", report.staging_root.display());
+        if let Some(path) = &report.staging_root {
+            println!("publish staging: {}", path.display());
+        }
         for line in report.lines {
             println!("{line}");
         }

@@ -24,6 +24,14 @@ arx publish --root ./repo
 native ordering rules, so `1.10` is not treated as older than `1.9` by string
 sorting.
 
+## Disk use of exports
+
+`arx export` and `arx cutover` hard-link package files from the pool when the
+export is on the same filesystem, so extra exports cost almost no space. On
+another filesystem they are copied. A package removed by GC frees its space only
+when no export holds it any more. Do not edit files in the pool in place, and do
+not `chmod` or `chown` exported packages: pool and exports share the same files. Use `arx add`, which writes a new file.
+
 ## Rollback-pinned files
 
 By default, GC keeps files referenced by retained rollback states. That can leave

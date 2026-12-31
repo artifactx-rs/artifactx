@@ -433,8 +433,11 @@ ordinary directories are refused so one-time migrations stay explicit.
 - `--require-signed-rpms`: fail if any staged RPM payload is unsigned. This is separate from signed yum repository metadata (`repomd.xml.asc`).
 - `--passphrase-file <FILE>`: unlock encrypted signing key.
 
-A successful second and later cutover leaves `<live>.previous` pointing to the
-previous live target for rollback. Retention cleanup never removes the current
+When the packages or indexes changed, a cutover leaves `<live>.previous` pointing to
+the previous live target for rollback. When only dates or signatures are newer, the
+live path is switched but `<live>.previous` stays on the last different version. When
+nothing changed, both stay and the staged export is removed after the `post_export`
+hook, so a hook must not use the staged path in the background. Retention cleanup never removes the current
 live target or that rollback target; set `--keep-cutovers 0` to keep only those
 protected exports.
 
