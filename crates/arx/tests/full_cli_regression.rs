@@ -3513,6 +3513,11 @@ fn default_pack_skips_an_apk_that_cannot_be_expressed() {
 
     let output = arx_output(&[&args[..], &["--apk"]].concat());
     assert!(!output.status.success(), "an explicit --apk must fail");
+
+    // Any other failure is an error in the default set too.
+    write_pack_manifest(&manifest, &payload, "skips", "1.0.0");
+    std::fs::create_dir(out.join("skips-1.0.0-r0.x86_64.apk")).unwrap();
+    assert!(!arx_output(&args).status.success());
 }
 
 #[test]

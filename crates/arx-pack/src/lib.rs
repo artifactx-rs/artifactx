@@ -64,6 +64,18 @@ pub use rpm::build_rpm;
 
 /// Resolve the reproducibility epoch for deterministic builds.
 ///
+/// The manifest asks for something that this package format has no way to express.
+#[derive(Debug)]
+pub struct Unsupported(String);
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
 /// Read the `SOURCE_DATE_EPOCH` env var (the reproducible-builds standard); if
 /// unset or unparseable, default to `0`. `.deb` (tar/ar/gzip mtimes), `.rpm`
 /// (`source_date` → BUILDTIME + payload mtime + signature timestamp), `.apk`

@@ -2010,7 +2010,14 @@ fn apk_writes_relations_scripts_and_long_paths() {
     manifest.scripts.prerm = script.clone();
     manifest.scripts.postrm = script;
     let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    manifest.depends = words(&["a", "b >= 1", "c (<< 2)", "so:libd.so.1", "h = 1.2_rc1-r3"]);
+    manifest.depends = words(&[
+        "a",
+        "b >= 1",
+        "c (<< 2)",
+        "so:libd.so.1",
+        "h = 1.2_rc1-r3",
+        "i = 1.2a",
+    ]);
     manifest.conflicts = words(&["e < 3"]);
     manifest.provides = words(&["f = 4"]);
     manifest.replaces = words(&["g"]);
@@ -2025,6 +2032,7 @@ fn apk_writes_relations_scripts_and_long_paths() {
         "depend = c<2",
         "depend = so:libd.so.1",
         "depend = h=1.2_rc1-r3",
+        "depend = i=1.2a",
         "depend = !e<3",
         "provides = f=4",
         "replaces = g",
@@ -2048,6 +2056,9 @@ fn apk_writes_relations_scripts_and_long_paths() {
         "a = 1.0-1",
         "a = 1:2",
         "a!=1",
+        "a = 1.2rc1",
+        "a = 1.2_foo",
+        "a = 1.",
     ] {
         manifest.depends = words(&[bad]);
         assert!(arx_pack::build_apk(&manifest, dir.path()).is_err(), "{bad}");

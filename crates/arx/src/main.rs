@@ -1770,7 +1770,9 @@ fn cmd_pack(args: &cli::PackArgs) -> Result<()> {
         match arx_pack::build_apk(&manifest, &args.out).context("building .apk") {
             Ok(path) => built.push(path),
             // apk cannot express every relation and path that the other formats accept.
-            Err(err) if all => eprintln!("Skipped .apk: {err:#}"),
+            Err(err) if all && err.is::<arx_pack::Unsupported>() => {
+                eprintln!("Skipped .apk: {err:#}")
+            }
             Err(err) => return Err(err),
         }
     }
