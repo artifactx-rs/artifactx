@@ -1841,7 +1841,7 @@ fn tree_manifest(dir: &Path) -> Manifest {
         maintainer = "Dev <dev@example.com>"
         description = "tree"
         license = "MIT"
-        depends = ["a>=1", "b = 2", "c <= 3", "perl(Foo) > 4", "libc6 (>= 2.3)"]
+        depends = ["a>=1", "b = 2", "c <= 3", "perl(Foo) > 4", "libc6 (>= 2.3)", "/opt/a=b"]
         provides = ["v = 5"]
         conflicts = ["w < 6"]
         replaces = ["x < 7"]
@@ -1876,6 +1876,7 @@ fn rpm_encodes_every_version_operator() {
     check(requires(), "c", F::LESS | F::EQUAL, "3");
     check(requires(), "perl(Foo)", F::GREATER, "4");
     check(requires(), "libc6 (>= 2.3)", F::ANY, "");
+    check(requires(), "/opt/a=b", F::ANY, "");
     check(meta.get_provides().unwrap(), "v", F::EQUAL, "5");
     check(meta.get_conflicts().unwrap(), "w", F::LESS, "6");
     check(meta.get_obsoletes().unwrap(), "x", F::LESS, "7");
@@ -1930,7 +1931,8 @@ fn tar_entries(gz: &[u8]) -> Vec<(String, u32)> {
 #[test]
 fn directory_mode_does_not_reach_the_parents_and_apk_paths_are_plain() {
     let dir = tempfile::tempdir().unwrap();
-    let manifest = tree_manifest(dir.path());
+    let mut manifest = tree_manifest(dir.path());
+    manifest.depends.clear();
     let expected = [
         ("opt/", 0o755),
         ("opt/tree/", 0o700),
@@ -1986,4 +1988,61 @@ fn finished_builds_leave_only_the_package() {
             "hello_1.2.3_amd64.deb"
         ]
     );
+}
+
+/// The unpacked text of an apk's `.PKGINFO`.
+fn read_pkginfo(apk: &Path) -> String {
+    let data = std::fs::read(apk).unwrap();
+    let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(data.as_slice()));
+    let mut text = String::new();
+    let mut first = archive.entries().unwrap().next().unwrap().unwrap();
+    first.read_to_string(&mut text).unwrap();
+    text
+}
+
+#[test]
+fn apk_writes_relations_scripts_and_long_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manifest = sample_manifest(dir.path());
+    let script = dir.path().join("script");
+    std::fs::write(&script, "#!/bin/sh\n").unwrap();
+    let script = Some(script.display().to_string());
+    manifest.scripts.prerm = script.clone();
+    manifest.scripts.postrm = script;
+    let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    manifest.depends = words(&["a", "b >= 1", "c (<< 2)", "so:libd.so.1"]);
+    manifest.conflicts = words(&["e < 3"]);
+    manifest.provides = words(&["f = 4"]);
+    manifest.replaces = words(&["g"]);
+    let long = format!("usr/share/{}/file", "d".repeat(120));
+    manifest.files[0].dest = format!("/{long}");
+
+    let apk = arx_pack::build_apk(&manifest, dir.path()).unwrap();
+    let info = read_pkginfo(&apk);
+    for line in [
+        "depend = a",
+        "depend = b>=1",
+        "depend = c<2",
+        "depend = so:libd.so.1",
+        "depend = !e<3",
+        "provides = f=4",
+        "replaces = g",
+    ] {
+        assert!(info.lines().any(|l| l == line), "{line} not in {info}");
+    }
+    let names: Vec<_> = tar_entries(&std::fs::read(&apk).unwrap())
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    for name in [".pre-deinstall", ".post-deinstall", &long] {
+        assert!(names.iter().any(|n| n == name), "{name} not in {names:?}");
+    }
+
+    for bad in ["a | b", "(a or b)", "a b", "a >=", "a (>= 1"] {
+        manifest.depends = words(&[bad]);
+        assert!(arx_pack::build_apk(&manifest, dir.path()).is_err(), "{bad}");
+    }
+    manifest.depends.clear();
+    manifest.files[0].dest = "/.hidden".to_string();
+    assert!(arx_pack::build_apk(&manifest, dir.path()).is_err());
 }

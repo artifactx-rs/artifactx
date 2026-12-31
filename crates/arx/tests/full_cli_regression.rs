@@ -3518,12 +3518,12 @@ fn pack_source_date_flag_overrides_env_for_apk_timestamps() {
 
     let apk = out.join("timestamped-1.0.0-r0.x86_64.apk");
     let data = std::fs::read(&apk).unwrap();
-    let gz = flate2::read::GzDecoder::new(data.as_slice());
+    let gz = flate2::read::MultiGzDecoder::new(data.as_slice());
     let mut archive = tar::Archive::new(gz);
     let mut payload_mtime = None;
     for entry in archive.entries().unwrap() {
         let entry = entry.unwrap();
-        if entry.path().unwrap().to_string_lossy() == ".usr/bin/timestamped" {
+        if entry.path().unwrap().to_string_lossy() == "usr/bin/timestamped" {
             payload_mtime = Some(entry.header().mtime().unwrap());
         }
     }

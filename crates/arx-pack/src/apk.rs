@@ -21,11 +21,18 @@ pub fn build_apk(manifest: &Manifest, out_dir: &Path) -> Result<PathBuf> {
     let payload = crate::expand_payload(manifest)?;
     let arch = apk_arch(&manifest.arch)?;
     let epoch = crate::resolve_source_epoch();
+    if let Some(file) = payload.files.iter().find(|f| f.rel.starts_with('.')) {
+        // apk takes it for metadata and would silently leave it out.
+        anyhow::bail!(
+            "apk cannot install /{}: the name starts with a dot",
+            file.rel
+        );
+    }
 
     let data = build_data(&payload, epoch).context("building apk data")?;
     // apk installs no files at all when the size is 0, yet reports success.
     let size: usize = payload.files.iter().map(|f| f.data.len()).sum();
-    let pkginfo = render_pkginfo(manifest, arch, size.max(1), &data);
+    let pkginfo = render_pkginfo(manifest, arch, size.max(1), &data)?;
     let mut body = build_control(manifest, &pkginfo, epoch).context("building apk control")?;
     body.extend(data);
 
@@ -40,6 +47,8 @@ fn build_control(manifest: &Manifest, pkginfo: &str, epoch: u32) -> Result<Vec<u
     for (name, script) in [
         (".pre-install", &manifest.scripts.preinst),
         (".post-install", &manifest.scripts.postinst),
+        (".pre-deinstall", &manifest.scripts.prerm),
+        (".post-deinstall", &manifest.scripts.postrm),
     ] {
         if let Some(path) = script {
             let script = std::fs::read(path).with_context(|| format!("reading script {path}"))?;
@@ -68,20 +77,35 @@ fn build_data(payload: &crate::ExpandedPayload, epoch: u32) -> Result<Vec<u8>> {
     }
     for file in &payload.files {
         // apk wants a checksum before each file. `append_pax_extensions` leaves the mode
-        // empty, which apk rejects, so write the record here; it is always 68 bytes long.
-        let record = format!(
-            "68 APK-TOOLS.checksum.SHA1={:x}\n",
-            Sha1::digest(&file.data)
-        );
+        // empty, which apk rejects, so write the records here.
+        let checksum = format!("{:x}", Sha1::digest(&file.data));
+        let mut records = pax_record("APK-TOOLS.checksum.SHA1", &checksum);
+        // A tar header holds 100 bytes of path. A longer one belongs in the same records:
+        // the tar crate would put a header of its own between the checksum and the file.
+        let mut name = file.rel.as_str();
+        if name.len() > 100 {
+            records.push_str(&pax_record("path", name));
+            name = "long-path";
+        }
         let mut header = tar::Header::new_ustar();
         header.set_entry_type(tar::EntryType::XHeader);
         header.set_mode(0o644);
-        header.set_size(record.len() as u64);
+        header.set_size(records.len() as u64);
         header.set_mtime(epoch as u64);
-        tar.append_data(&mut header, "PaxHeader", record.as_bytes())?;
-        append_file(&mut tar, &file.rel, &file.data, file.mode, epoch)?;
+        tar.append_data(&mut header, "PaxHeader", records.as_bytes())?;
+        append_file(&mut tar, name, &file.data, file.mode, epoch)?;
     }
     Ok(tar.into_inner()?.finish()?)
+}
+
+/// `<length> <key>=<value>\n`, where the length counts its own digits too.
+fn pax_record(key: &str, value: &str) -> String {
+    let rest = format!(" {key}={value}\n");
+    let mut len = rest.len();
+    while len != rest.len() + len.to_string().len() {
+        len = rest.len() + len.to_string().len();
+    }
+    format!("{len}{rest}")
 }
 
 fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
@@ -90,7 +114,7 @@ fn gzip(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(gz.finish()?)
 }
 
-fn render_pkginfo(manifest: &Manifest, arch: &str, size: usize, data: &[u8]) -> String {
+fn render_pkginfo(manifest: &Manifest, arch: &str, size: usize, data: &[u8]) -> Result<String> {
     use sha2::{Digest, Sha256};
 
     let mut s = String::new();
@@ -105,10 +129,55 @@ fn render_pkginfo(manifest: &Manifest, arch: &str, size: usize, data: &[u8]) -> 
     s.push_str(&format!("maintainer = {}\n", manifest.maintainer));
     s.push_str(&format!("size = {size}\n"));
     for dep in &manifest.depends {
-        s.push_str(&format!("depend = {dep}\n"));
+        s.push_str(&format!("depend = {}\n", apk_relation(dep)?));
+    }
+    for conflict in &manifest.conflicts {
+        s.push_str(&format!("depend = !{}\n", apk_relation(conflict)?));
+    }
+    for provided in &manifest.provides {
+        s.push_str(&format!("provides = {}\n", apk_relation(provided)?));
+    }
+    for replaced in &manifest.replaces {
+        s.push_str(&format!("replaces = {}\n", apk_relation(replaced)?));
     }
     s.push_str(&format!("datahash = {:x}\n", Sha256::digest(data)));
-    s
+    Ok(s)
+}
+
+/// Write `name >= 1` or the Debian spelling `name (>= 1)` the way apk does: `name>=1`.
+///
+/// apk refuses to install a package with a relation that it cannot read.
+fn apk_relation(spec: &str) -> Result<String> {
+    let is_op = |c: char| "<>=~".contains(c);
+    let spec = spec.trim();
+    let (name, rest) = spec.split_at(spec.find(is_op).unwrap_or(spec.len()));
+    let (op, version) = rest.split_at(rest.find(|c| !is_op(c)).unwrap_or(rest.len()));
+    let (name, version) = match name.trim_end().strip_suffix('(') {
+        Some(name) => (
+            name.trim_end(),
+            version.trim().strip_suffix(')').unwrap_or("("),
+        ),
+        None => (name.trim_end(), version.trim()),
+    };
+    let op = match op {
+        "<<" => "<",
+        ">>" => ">",
+        op => op,
+    };
+    let is_word =
+        |s: &str| !s.contains(|c: char| c.is_whitespace() || "()|,".contains(c) || is_op(c));
+    let known_op = ["", "<", "<=", "=", ">=", ">", "~"].contains(&op);
+    if name.is_empty()
+        || !is_word(name)
+        || !known_op
+        || !is_word(version)
+        || op.is_empty() != version.is_empty()
+    {
+        anyhow::bail!(
+            "{spec:?} cannot be written as an apk relation; use `name` or `name >= version`"
+        );
+    }
+    Ok(format!("{name}{op}{version}"))
 }
 
 fn apk_arch(arch: &str) -> Result<&'static str> {

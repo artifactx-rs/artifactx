@@ -79,6 +79,19 @@ Directory entries are expanded deterministically before any backend builds. The
 shared expansion path rejects symlinks, special files, and duplicate destination
 paths so every output stays aligned.
 
+Keep `dir_mode` at `0755` for directories that other packages use too, such as
+`/usr/share`. A private mode makes the rpm own the directory: installing it changes
+the mode, and rpm refuses two packages that want different modes for one directory.
+
+## Relations and scripts per format
+
+`depends`, `conflicts`, `provides`, and `replaces` accept `name` and, for rpm and apk,
+`name >= version` with `>=`, `<=`, `=`, `<`, or `>`. Apk also reads the Debian spelling
+`name (>= version)`; `.deb` files take every entry unchanged, so they need that one.
+Building an apk fails for relations that apk cannot express.
+
+In apk and Arch packages the scripts run on install and removal, not on upgrade.
+
 ## Nix and Guix definitions
 
 `--nix` and `--guix` render the same payload as a self-contained package

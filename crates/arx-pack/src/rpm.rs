@@ -58,7 +58,11 @@ pub fn build_rpm(manifest: &Manifest, out_dir: &Path) -> Result<PathBuf> {
     // own it, and rpm refuses to install when another package owns it with other
     // permissions. So list only what would be lost: special modes and empty directories.
     for dir in payload.dirs.iter().filter(|dir| dir.explicit) {
-        let is_empty = !payload.files.iter().any(|f| f.rel.starts_with(&dir.rel));
+        let is_empty = {
+            // `files` is sorted, so the first one inside would be right here.
+            let next = payload.files.partition_point(|f| f.rel < dir.rel);
+            !matches!(payload.files.get(next), Some(f) if f.rel.starts_with(&dir.rel))
+        };
         if dir.mode != 0o755 || is_empty {
             let dest = format!("/{}", dir.rel.trim_end_matches('/'));
             builder
@@ -123,7 +127,8 @@ fn rpm_dependency(spec: &str) -> Dependency {
     let spec = spec.trim();
     // RPM rich dependencies are parenthesized boolean expressions; an inner
     // `>=` is not a version constraint we can split without changing meaning.
-    if spec.starts_with('(') {
+    // A path is a file dependency, where `=` is part of the name.
+    if spec.starts_with(['(', '/']) {
         return Dependency::any(spec);
     }
     // Two-character operators first: `<=` also contains `<` and `=`.
@@ -135,6 +140,7 @@ fn rpm_dependency(spec: &str) -> Dependency {
     };
     // `perl(Foo) >= 1` is an rpm name; the Debian spelling `libc6 (>= 2)` is not.
     let valid_name = !name.is_empty()
+        && !name.ends_with('!')
         && !name.contains(char::is_whitespace)
         && name.contains('(') == name.ends_with(')');
     let valid_version = !version.is_empty()
