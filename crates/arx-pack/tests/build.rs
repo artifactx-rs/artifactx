@@ -2010,7 +2010,7 @@ fn apk_writes_relations_scripts_and_long_paths() {
     manifest.scripts.prerm = script.clone();
     manifest.scripts.postrm = script;
     let words = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    manifest.depends = words(&["a", "b >= 1", "c (<< 2)", "so:libd.so.1"]);
+    manifest.depends = words(&["a", "b >= 1", "c (<< 2)", "so:libd.so.1", "h = 1.2_rc1-r3"]);
     manifest.conflicts = words(&["e < 3"]);
     manifest.provides = words(&["f = 4"]);
     manifest.replaces = words(&["g"]);
@@ -2024,6 +2024,7 @@ fn apk_writes_relations_scripts_and_long_paths() {
         "depend = b>=1",
         "depend = c<2",
         "depend = so:libd.so.1",
+        "depend = h=1.2_rc1-r3",
         "depend = !e<3",
         "provides = f=4",
         "replaces = g",
@@ -2038,11 +2039,25 @@ fn apk_writes_relations_scripts_and_long_paths() {
         assert!(names.iter().any(|n| n == name), "{name} not in {names:?}");
     }
 
-    for bad in ["a | b", "(a or b)", "a b", "a >=", "a (>= 1"] {
+    for bad in [
+        "a | b",
+        "(a or b)",
+        "a b",
+        "a >=",
+        "a (>= 1",
+        "a = 1.0-1",
+        "a = 1:2",
+        "a!=1",
+    ] {
         manifest.depends = words(&[bad]);
         assert!(arx_pack::build_apk(&manifest, dir.path()).is_err(), "{bad}");
     }
     manifest.depends.clear();
     manifest.files[0].dest = "/.hidden".to_string();
+    assert!(arx_pack::build_apk(&manifest, dir.path()).is_err());
+    let mut manifest = tree_manifest(dir.path());
+    manifest.depends.clear();
+    manifest.dirs[0].dest = "/.cache".to_string();
+    std::fs::remove_file(dir.path().join("tree/sub/file")).unwrap();
     assert!(arx_pack::build_apk(&manifest, dir.path()).is_err());
 }

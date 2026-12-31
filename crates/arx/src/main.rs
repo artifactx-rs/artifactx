@@ -1767,7 +1767,12 @@ fn cmd_pack(args: &cli::PackArgs) -> Result<()> {
         built.push(arx_pack::build_rpm(&manifest, &args.out).context("building .rpm")?);
     }
     if do_apk {
-        built.push(arx_pack::build_apk(&manifest, &args.out).context("building .apk")?);
+        match arx_pack::build_apk(&manifest, &args.out).context("building .apk") {
+            Ok(path) => built.push(path),
+            // apk cannot express every relation and path that the other formats accept.
+            Err(err) if all => eprintln!("Skipped .apk: {err:#}"),
+            Err(err) => return Err(err),
+        }
     }
     if do_arch_pkg {
         built

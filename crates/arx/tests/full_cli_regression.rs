@@ -3488,6 +3488,34 @@ fn pack_cargo_manifest_uses_explicit_target_profile_and_target_dir() {
 }
 
 #[test]
+fn default_pack_skips_an_apk_that_cannot_be_expressed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let out = tmp.path().join("dist");
+    let payload = tmp.path().join("payload");
+    let manifest = tmp.path().join("pkg.toml");
+    std::fs::write(&payload, "x").unwrap();
+    write_pack_manifest(&manifest, &payload, "skips", "1.0.0");
+    let text = std::fs::read_to_string(&manifest).unwrap();
+    let text = text.replace("[[files]]", "depends = [\"a | b\"]\n[[files]]");
+    std::fs::write(&manifest, text).unwrap();
+
+    let args = [
+        "pack",
+        manifest.to_str().unwrap(),
+        "--out",
+        out.to_str().unwrap(),
+    ];
+    let output = arx_output(&args);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("Skipped .apk"), "{stderr}");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 3);
+
+    let output = arx_output(&[&args[..], &["--apk"]].concat());
+    assert!(!output.status.success(), "an explicit --apk must fail");
+}
+
+#[test]
 fn pack_source_date_flag_overrides_env_for_apk_timestamps() {
     let tmp = tempfile::tempdir().unwrap();
     let out = tmp.path().join("dist");

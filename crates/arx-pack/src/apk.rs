@@ -21,12 +21,11 @@ pub fn build_apk(manifest: &Manifest, out_dir: &Path) -> Result<PathBuf> {
     let payload = crate::expand_payload(manifest)?;
     let arch = apk_arch(&manifest.arch)?;
     let epoch = crate::resolve_source_epoch();
-    if let Some(file) = payload.files.iter().find(|f| f.rel.starts_with('.')) {
+    let mut paths =
+        (payload.files.iter().map(|f| &f.rel)).chain(payload.dirs.iter().map(|d| &d.rel));
+    if let Some(path) = paths.find(|path| path.starts_with('.')) {
         // apk takes it for metadata and would silently leave it out.
-        anyhow::bail!(
-            "apk cannot install /{}: the name starts with a dot",
-            file.rel
-        );
+        anyhow::bail!("apk cannot install /{path}: the name starts with a dot");
     }
 
     let data = build_data(&payload, epoch).context("building apk data")?;
@@ -167,17 +166,27 @@ fn apk_relation(spec: &str) -> Result<String> {
     let is_word =
         |s: &str| !s.contains(|c: char| c.is_whitespace() || "()|,".contains(c) || is_op(c));
     let known_op = ["", "<", "<=", "=", ">=", ">", "~"].contains(&op);
-    if name.is_empty()
-        || !is_word(name)
-        || !known_op
-        || !is_word(version)
-        || op.is_empty() != version.is_empty()
-    {
+    let valid_version = if op.is_empty() {
+        version.is_empty()
+    } else {
+        is_apk_version(version)
+    };
+    if name.is_empty() || !is_word(name) || name.ends_with('!') || !known_op || !valid_version {
         anyhow::bail!(
             "{spec:?} cannot be written as an apk relation; use `name` or `name >= version`"
         );
     }
     Ok(format!("{name}{op}{version}"))
+}
+
+/// `1.2.3`, `1.2_rc1` or `1.2-r3`, but not the epochs and revisions of deb and rpm.
+fn is_apk_version(version: &str) -> bool {
+    let digits = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    let (number, revision) = version.rsplit_once("-r").unwrap_or((version, "0"));
+    digits(revision)
+        && number.starts_with(|c: char| c.is_ascii_digit())
+        && (number.chars())
+            .all(|c| c.is_ascii_digit() || c.is_ascii_lowercase() || "._".contains(c))
 }
 
 fn apk_arch(arch: &str) -> Result<&'static str> {

@@ -88,7 +88,9 @@ the mode, and rpm refuses two packages that want different modes for one directo
 `depends`, `conflicts`, `provides`, and `replaces` accept `name` and, for rpm and apk,
 `name >= version` with `>=`, `<=`, `=`, `<`, or `>`. Apk also reads the Debian spelling
 `name (>= version)`; `.deb` files take every entry unchanged, so they need that one.
-Building an apk fails for relations that apk cannot express.
+apk has no alternatives, epochs, or `-1` style revisions. `--apk` fails for relations it
+cannot express; without a format flag, `arx pack` skips the apk with a message and
+builds the other formats.
 
 In apk and Arch packages the scripts run on install and removal, not on upgrade.
 
