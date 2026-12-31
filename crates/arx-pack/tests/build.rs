@@ -699,7 +699,7 @@ fn builds_apk() {
     assert!(apk_path.exists());
     // APK is a gzipped tar — verify the structure.
     let data = std::fs::read(&apk_path).unwrap();
-    let gz = flate2::read::GzDecoder::new(data.as_slice());
+    let gz = flate2::read::MultiGzDecoder::new(data.as_slice());
     let mut archive = tar::Archive::new(gz);
     let mut has_pkinfo = false;
     for entry in archive.entries().unwrap() {
@@ -711,7 +711,9 @@ fn builds_apk() {
             let mut s = String::new();
             entry.take(1024).read_to_string(&mut s).unwrap();
             assert!(s.contains("pkgname = hello"), "PKGINFO: {s}");
-            assert!(s.contains("pkgver = 1.2.3"));
+            assert!(s.contains("pkgver = 1.2.3-r0"));
+            // Without a size, apk installs nothing and still reports success.
+            assert!(s.contains("size = 21"), "PKGINFO: {s}");
         }
     }
     assert!(has_pkinfo, "APK must contain .PKGINFO");
@@ -854,9 +856,7 @@ fn config_file_marking_maps_to_deb_conffiles_and_rpm_flags() {
     let apk = arx_pack::build_apk(&manifest, &dir.path().join("apk")).unwrap();
     let apk_names = read_apk_names(&apk);
     assert!(
-        apk_names
-            .iter()
-            .any(|n| n.trim_start_matches('.') == "etc/config-demo/app.conf"),
+        apk_names.iter().any(|n| n == "etc/config-demo/app.conf"),
         "apk should still carry the config file as a normal payload: {apk_names:?}"
     );
 
@@ -1018,15 +1018,13 @@ fn directory_entries_expand_into_all_native_payloads() {
     let apk = arx_pack::build_apk(&manifest, &dir.path().join("apk")).unwrap();
     let apk_names = read_apk_names(&apk);
     assert!(
-        apk_names
-            .iter()
-            .any(|n| n.trim_start_matches('.') == "usr/share/web-assets/"),
+        apk_names.iter().any(|n| n == "usr/share/web-assets/"),
         "apk missing expanded root dir: {apk_names:?}"
     );
     assert!(
         apk_names
             .iter()
-            .any(|n| n.trim_start_matches('.') == "usr/share/web-assets/css/style.css"),
+            .any(|n| n == "usr/share/web-assets/css/style.css"),
         "apk missing expanded nested file: {apk_names:?}"
     );
 
@@ -1190,7 +1188,7 @@ fn relationship_fields_and_scripts_in_deb() {
 /// Return the entry names inside an `.apk` tarball.
 fn read_apk_names(path: &Path) -> Vec<String> {
     let data = std::fs::read(path).unwrap();
-    let gz = flate2::read::GzDecoder::new(data.as_slice());
+    let gz = flate2::read::MultiGzDecoder::new(data.as_slice());
     let mut archive = tar::Archive::new(gz);
     archive
         .entries()
@@ -1826,5 +1824,166 @@ fn readonly_directory_modes_are_applied_after_the_payload() {
     assert!(
         file_at < chmod_at,
         "a read-only directory mode must be applied after the payload is written:\n{text}"
+    );
+}
+
+/// A `[[dirs]]` tree with a private mode, an empty directory and version conditions.
+fn tree_manifest(dir: &Path) -> Manifest {
+    let tree = dir.join("tree");
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    std::fs::create_dir_all(tree.join("empty")).unwrap();
+    std::fs::write(tree.join("sub/file"), "x").unwrap();
+    Manifest::from_toml_str(&format!(
+        r#"
+        name = "tree"
+        version = "1.0.0"
+        arch = "x86_64"
+        maintainer = "Dev <dev@example.com>"
+        description = "tree"
+        license = "MIT"
+        depends = ["a>=1", "b = 2", "c <= 3", "perl(Foo) > 4", "libc6 (>= 2.3)"]
+        provides = ["v = 5"]
+        conflicts = ["w < 6"]
+        replaces = ["x < 7"]
+
+        [[dirs]]
+        source = "{}"
+        dest = "/opt/tree"
+        dir_mode = "0700"
+        "#,
+        tree.display(),
+    ))
+    .unwrap()
+}
+
+#[test]
+fn rpm_encodes_every_version_operator() {
+    use rpm::DependencyFlags as F;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = arx_pack::build_rpm(&tree_manifest(dir.path()), dir.path()).unwrap();
+    let meta = rpm::Package::open(&path).unwrap().metadata;
+    let check = |deps: Vec<rpm::Dependency>, name: &str, flags: F, version: &str| {
+        assert!(
+            deps.iter()
+                .any(|d| d.name == name && d.flags == flags && d.version == version),
+            "{name} {flags:?} {version} not in {deps:?}"
+        );
+    };
+    let requires = || meta.get_requires().unwrap();
+    check(requires(), "a", F::GREATER | F::EQUAL, "1");
+    check(requires(), "b", F::EQUAL, "2");
+    check(requires(), "c", F::LESS | F::EQUAL, "3");
+    check(requires(), "perl(Foo)", F::GREATER, "4");
+    check(requires(), "libc6 (>= 2.3)", F::ANY, "");
+    check(meta.get_provides().unwrap(), "v", F::EQUAL, "5");
+    check(meta.get_conflicts().unwrap(), "w", F::LESS, "6");
+    check(meta.get_obsoletes().unwrap(), "x", F::LESS, "7");
+}
+
+#[test]
+fn rpm_lists_only_directories_that_rpm_would_not_recreate() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut manifest = tree_manifest(dir.path());
+    let listed_dirs = |manifest: &Manifest| -> Vec<(String, u16)> {
+        let path = arx_pack::build_rpm(manifest, dir.path()).unwrap();
+        let entries = rpm::Package::open(&path).unwrap().metadata;
+        let entries = entries.get_file_entries().unwrap();
+        entries
+            .iter()
+            .filter(|e| e.mode().file_type() == rpm::FileType::Dir)
+            .map(|e| (e.path().display().to_string(), e.mode().permissions()))
+            .collect()
+    };
+    let private = |path: &str| (path.to_string(), 0o700);
+    assert_eq!(
+        listed_dirs(&manifest),
+        [
+            private("/opt/tree"),
+            private("/opt/tree/empty"),
+            private("/opt/tree/sub")
+        ]
+    );
+
+    // Owning a shared directory such as /usr/bin can clash with other packages.
+    manifest.dirs[0].dir_mode = "0755".to_string();
+    assert_eq!(
+        listed_dirs(&manifest),
+        [("/opt/tree/empty".to_string(), 0o755)]
+    );
+}
+
+/// Directory and file names with their modes, from a gzip-compressed tarball.
+fn tar_entries(gz: &[u8]) -> Vec<(String, u32)> {
+    let mut archive = tar::Archive::new(flate2::read::MultiGzDecoder::new(gz));
+    archive
+        .entries()
+        .unwrap()
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let name = String::from_utf8(entry.path_bytes().into_owned()).unwrap();
+            (name, entry.header().mode().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn directory_mode_does_not_reach_the_parents_and_apk_paths_are_plain() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = tree_manifest(dir.path());
+    let expected = [
+        ("opt/", 0o755),
+        ("opt/tree/", 0o700),
+        ("opt/tree/empty/", 0o700),
+        ("opt/tree/sub/", 0o700),
+        ("opt/tree/sub/file", 0o644),
+    ];
+
+    let apk = arx_pack::build_apk(&manifest, dir.path()).unwrap();
+    let entries = tar_entries(&std::fs::read(apk).unwrap());
+    let entries: Vec<_> = entries.iter().map(|(n, m)| (n.as_str(), *m)).collect();
+    assert_eq!(entries[0].0, ".PKGINFO");
+    // apk treats names that start with a dot as metadata and does not install them.
+    assert_eq!(entries[1..], expected);
+
+    let deb = arx_pack::build_deb(&manifest, dir.path()).unwrap();
+    let mut archive = ar::Archive::new(std::fs::File::open(deb).unwrap());
+    let mut data = Vec::new();
+    while let Some(member) = archive.next_entry() {
+        let mut member = member.unwrap();
+        if member.header().identifier() == b"data.tar.gz" {
+            member.read_to_end(&mut data).unwrap();
+        }
+    }
+    let entries = tar_entries(&data);
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(n, m)| (n.trim_start_matches("./"), *m))
+        .collect();
+    assert_eq!(entries, expected);
+}
+
+#[test]
+fn finished_builds_leave_only_the_package() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = sample_manifest(dir.path());
+    let out = dir.path().join("out");
+    arx_pack::build_deb(&manifest, &out).unwrap();
+    arx_pack::build_rpm(&manifest, &out).unwrap();
+    arx_pack::build_apk(&manifest, &out).unwrap();
+    arx_pack::build_arch_pkg(&manifest, &out).unwrap();
+    let mut names: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "hello-1.2.3-1-x86_64.pkg.tar.zst",
+            "hello-1.2.3-1.x86_64.rpm",
+            "hello-1.2.3-r0.x86_64.apk",
+            "hello_1.2.3_amd64.deb"
+        ]
     );
 }

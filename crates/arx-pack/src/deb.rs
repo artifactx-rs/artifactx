@@ -6,9 +6,7 @@
 //!      `md5sums`, and any maintainer scripts.
 //!   3. `data.tar.gz` — the installed files, laid out at their destination paths.
 //!
-//! We assemble the data tree in a temporary staging directory so file modes are
-//! set deterministically, then build both tarballs in memory with entries sorted
-//! for reproducible output.
+//! Both tarballs are built in memory with entries sorted for reproducible output.
 
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
@@ -17,6 +15,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{bail, Context, Result};
 
 use crate::manifest::Manifest;
+use crate::{ExpandedDir, ExpandedFile};
 
 /// Build a `.deb` for `manifest`, writing it into `out_dir`.
 ///
@@ -27,68 +26,26 @@ pub fn build_deb(manifest: &Manifest, out_dir: &Path) -> Result<PathBuf> {
     let arch = deb_arch(&manifest.arch)?;
     let epoch = crate::resolve_source_epoch();
 
-    // Stage the payload on disk first. tempfile gives us an isolated, auto-removed
-    // directory so a build leaves nothing behind even if it fails midway.
-    let staging = tempfile::tempdir().context("creating staging directory")?;
-    let staged: Vec<StagedFile> = payload
-        .files
-        .iter()
-        .map(|entry| StagedFile {
-            rel: entry.rel.clone(),
-            mode: entry.mode,
-            config: entry.config,
-            data: entry.data.clone(),
-        })
-        .collect();
-    let staged_dirs: Vec<StagedDir> = payload
-        .dirs
-        .iter()
-        .map(|entry| StagedDir {
-            rel: entry.rel.clone(),
-            mode: entry.mode,
-        })
-        .collect();
-
-    let data_tar = build_data_tar(&staged, &staged_dirs, epoch).context("building data.tar.gz")?;
-    let md5sums = md5sums(&staged);
-    let conffiles = conffiles(&staged);
-    let control = render_control(manifest, arch, installed_size(&staged));
+    let data_tar =
+        build_data_tar(&payload.files, &payload.dirs, epoch).context("building data.tar.gz")?;
+    let md5sums = md5sums(&payload.files);
+    let conffiles = conffiles(&payload.files);
+    let control = render_control(manifest, arch, installed_size(&payload.files));
     let control_tar = build_control_tar(manifest, &control, &md5sums, conffiles.as_deref(), epoch)
         .context("building control.tar.gz")?;
 
-    std::fs::create_dir_all(out_dir)
-        .with_context(|| format!("creating output dir {}", out_dir.display()))?;
-    let out_path = out_dir.join(format!(
-        "{}_{}_{}.deb",
-        manifest.name, manifest.version, arch
-    ));
-    let file = std::fs::File::create(&out_path)
-        .with_context(|| format!("creating {}", out_path.display()))?;
-
-    // ar members must appear in this exact order for a valid .deb.
-    let mut builder = ar::Builder::new(file);
-    append_ar(&mut builder, "debian-binary", b"2.0\n", epoch)?;
-    append_ar(&mut builder, "control.tar.gz", &control_tar, epoch)?;
-    append_ar(&mut builder, "data.tar.gz", &data_tar, epoch)?;
-    builder.into_inner().context("finalising ar archive")?;
-
-    // `staging` is dropped (and deleted) here; keep it alive until now so any
-    // future on-disk staging strategy stays valid.
-    drop(staging);
-    Ok(out_path)
-}
-
-/// A file staged for inclusion, with its in-archive relative path.
-struct StagedFile {
-    rel: String,
-    mode: u32,
-    config: bool,
-    data: Vec<u8>,
-}
-
-struct StagedDir {
-    rel: String,
-    mode: u32,
+    let filename = format!("{}_{}_{}.deb", manifest.name, manifest.version, arch);
+    crate::write_package(out_dir, &filename, |path| {
+        let file =
+            std::fs::File::create(path).with_context(|| format!("creating {}", path.display()))?;
+        // ar members must appear in this exact order for a valid .deb.
+        let mut builder = ar::Builder::new(file);
+        append_ar(&mut builder, "debian-binary", b"2.0\n", epoch)?;
+        append_ar(&mut builder, "control.tar.gz", &control_tar, epoch)?;
+        append_ar(&mut builder, "data.tar.gz", &data_tar, epoch)?;
+        builder.into_inner().context("finalising ar archive")?;
+        Ok(())
+    })
 }
 
 /// Map a manifest architecture onto the Debian spelling.
@@ -114,7 +71,7 @@ fn deb_arch(arch: &str) -> Result<&'static str> {
 }
 
 /// Sum of file sizes in KiB, rounded up — the value of the deb `Installed-Size`.
-fn installed_size(staged: &[StagedFile]) -> u64 {
+fn installed_size(staged: &[ExpandedFile]) -> u64 {
     let bytes: u64 = staged.iter().map(|f| f.data.len() as u64).sum();
     bytes.div_ceil(1024)
 }
@@ -160,7 +117,7 @@ fn render_control(manifest: &Manifest, arch: &str, installed_kib: u64) -> String
 }
 
 /// Compute the `md5sums` body: `<md5>  <relative-path>` per file.
-fn md5sums(staged: &[StagedFile]) -> String {
+fn md5sums(staged: &[ExpandedFile]) -> String {
     use md5::{Digest, Md5};
     let mut out = String::new();
     for f in staged {
@@ -171,7 +128,7 @@ fn md5sums(staged: &[StagedFile]) -> String {
 }
 
 /// Compute the optional Debian `conffiles` body: absolute installed paths, one per line.
-fn conffiles(staged: &[StagedFile]) -> Option<String> {
+fn conffiles(staged: &[ExpandedFile]) -> Option<String> {
     let mut out = String::new();
     for f in staged.iter().filter(|f| f.config) {
         let _ = writeln!(out, "/{}", f.rel);
@@ -185,7 +142,7 @@ fn conffiles(staged: &[StagedFile]) -> Option<String> {
 
 /// Build `data.tar.gz` from the staged files, creating parent directory entries
 /// deterministically so the archive matches across rebuilds.
-fn build_data_tar(staged: &[StagedFile], dirs: &[StagedDir], epoch: u32) -> Result<Vec<u8>> {
+fn build_data_tar(staged: &[ExpandedFile], dirs: &[ExpandedDir], epoch: u32) -> Result<Vec<u8>> {
     let gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     let mut tar = tar::Builder::new(gz);
     tar.mode(tar::HeaderMode::Deterministic);
