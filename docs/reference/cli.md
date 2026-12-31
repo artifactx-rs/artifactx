@@ -424,7 +424,7 @@ ordinary directories are refused so one-time migrations stay explicit.
 
 - `--apt-live <PATH>`: live apt path to switch to the staged `deb` export. Defaults to [`[publish].apt_live`](config.md#publish).
 - `--yum-flat-live <PATH>`: live flat yum path to switch to the staged `repo` export. Defaults to [`[publish].yum_flat_live`](config.md#publish).
-- `--staging-dir <DIR>`: parent directory for versioned cutover exports. Defaults to `[publish].staging_dir`, else near the first live path.
+- `--staging-dir <DIR>`: parent directory for versioned cutover exports. Cleanup knows only the live paths of this run and links next to them, so live paths in different directories need separate staging directories. Defaults to `[publish].staging_dir`, else near the first live path.
 - `--keep-cutovers <N>`: after a successful live switch, keep `N` old unreferenced cutover export directories. Current live and `<live>.previous` targets are always retained. Defaults to `[publish].keep_cutovers`, else `2`.
 - `--repo <REPO>`: yum repo name to export. Defaults to `[yum].repo`.
 - `--arch <ARCH>`: limit yum export to one or more architectures.

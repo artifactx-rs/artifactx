@@ -531,24 +531,35 @@ fn cutover_with_new_dates_keeps_the_displaced_export_for_one_run() {
         tmp.path().join("repo").to_str().unwrap(),
     ]);
     // A live path without a directory is relative to the working directory.
-    let cutover = || {
+    let cutover = |live: &str| {
         std::thread::sleep(Duration::from_secs(1));
         let status = common::arx_command()
             .current_dir(tmp.path())
-            .args(["cutover", "--root", "repo", "--apt-live", "deb"])
-            .args(["--staging-dir", "cutovers", "--keep-cutovers", "0"])
+            .args(["cutover", "--root", "repo", "--apt-live", live])
+            .args(["--staging-dir", "./cutovers", "--keep-cutovers", "0"])
             .status()
             .unwrap();
         assert!(status.success());
-        std::fs::canonicalize(tmp.path().join("deb")).unwrap()
+        std::fs::canonicalize(tmp.path().join(live)).unwrap()
     };
-    let first = cutover();
-    let second = cutover();
+    let first = cutover("deb");
+    let second = cutover("deb");
     assert_ne!(first, second, "apt must serve the new dates");
     assert!(first.exists(), "mirrors may still be reading it");
-    let third = cutover();
+    let third = cutover("deb");
     assert!(!first.exists());
     assert!(second.exists() && third.exists());
+
+    // With a directory, the link must still lead to the export; so must one made by hand.
+    let live = tmp.path().join("public/deb");
+    let current = cutover("./public/deb");
+    assert!(current.join("dists").exists());
+    std::fs::remove_file(&live).unwrap();
+    let version = current.parent().unwrap().file_name().unwrap();
+    let by_hand = Path::new("../cutovers").join(version).join("deb");
+    std::os::unix::fs::symlink(by_hand, &live).unwrap();
+    cutover("./public/deb");
+    assert!(current.exists(), "the displaced export stays for one run");
 }
 
 #[cfg(unix)]

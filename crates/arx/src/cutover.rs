@@ -94,6 +94,9 @@ pub fn run(
         .staging_dir
         .clone()
         .unwrap_or_else(|| default_staging_dir(opts));
+    // Live links point here, and a relative link would start at its own directory.
+    let staging_root = std::path::absolute(&staging_root)
+        .with_context(|| format!("resolving {}", staging_root.display()))?;
     std::fs::create_dir_all(&staging_root)
         .with_context(|| format!("creating {}", staging_root.display()))?;
     let cutover_id = format!(
@@ -185,11 +188,11 @@ pub fn run(
         }
         // Without new content the old export would only be a duplicate, so keep pointing
         // rollback at the version before it.
+        displaced.extend(live.canonicalize());
         let keep_old = change == Change::Content;
         let old = switch_live(live, &target, keep_old)?;
-        let previous = old.clone().filter(|_| keep_old);
+        let previous = old.filter(|_| keep_old);
         lines.push(cutover_line(label, live, &target, previous.as_deref()));
-        displaced.extend(old);
         switched = true;
     }
     if !switched {
