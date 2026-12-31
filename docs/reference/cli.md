@@ -435,7 +435,8 @@ ordinary directories are refused so one-time migrations stay explicit.
 
 When the packages or indexes changed, a cutover leaves `<live>.previous` pointing to
 the previous live target for rollback. When only dates or signatures are newer, the
-live path is switched but `<live>.previous` stays on the last different version. When
+live path is switched but `<live>.previous` stays on the last different version. That
+version can be past its apt `Valid-Until`, so publish again after a rollback. When
 nothing changed, both stay and the staged export is removed after the `post_export`
 hook, so a hook must not use the staged path in the background. Retention cleanup never removes the current
 live target or that rollback target; set `--keep-cutovers 0` to keep only those

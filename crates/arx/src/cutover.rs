@@ -172,6 +172,7 @@ pub fn run(
     }
 
     let mut switched = false;
+    let mut displaced = Vec::new();
     for (label, live, target) in [
         ("apt live", &opts.apt_live, version_root.join("deb")),
         ("yum live", &opts.yum_flat_live, version_root.join("repo")),
@@ -184,8 +185,11 @@ pub fn run(
         }
         // Without new content the old export would only be a duplicate, so keep pointing
         // rollback at the version before it.
-        let previous = switch_live(live, &target, change == Change::Content)?;
+        let keep_old = change == Change::Content;
+        let old = switch_live(live, &target, keep_old)?;
+        let previous = old.clone().filter(|_| keep_old);
         lines.push(cutover_line(label, live, &target, previous.as_deref()));
+        displaced.extend(old);
         switched = true;
     }
     if !switched {
@@ -194,7 +198,7 @@ pub fn run(
         lines.push("cutover staging: removed, nothing changed".to_string());
     }
 
-    let removed = prune_staging_exports(opts, &staging_root, &version_root)?;
+    let removed = prune_staging_exports(opts, &staging_root, &version_root, &displaced)?;
     if removed > 0 {
         lines.push(format!(
             "cutover cleanup: removed {removed} stale staging dir(s)"
@@ -307,14 +311,22 @@ fn prune_staging_exports(
     opts: &CutoverOptions,
     staging_root: &Path,
     current_version: &Path,
+    displaced: &[PathBuf],
 ) -> Result<usize> {
     let mut protected = Vec::new();
+    // Mirrors may still be copying the export that was live until now; the next run removes it.
+    for old in displaced {
+        push_existing_canonical(&mut protected, old);
+    }
     push_existing_canonical(&mut protected, current_version);
     for live in [&opts.apt_live, &opts.yum_flat_live].into_iter().flatten() {
         push_live_target(&mut protected, live)?;
         push_live_target(&mut protected, &live.with_extension("previous"))?;
         // Other live links next to this one may use the same staging directory.
-        let parent = live.parent().unwrap_or_else(|| Path::new("."));
+        let parent = match live.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."), // `deb` alone has the parent "".
+        };
         for entry in
             std::fs::read_dir(parent).with_context(|| format!("reading {}", parent.display()))?
         {
@@ -532,7 +544,7 @@ fn switch_live(live: &Path, target: &Path, keep_old: bool) -> Result<Option<Path
         .with_context(|| format!("renaming {} to {}", tmp.display(), live.display()))?;
 
     if !keep_old {
-        return Ok(None);
+        return Ok(previous);
     }
     if let Some(prev) = &previous {
         let rollback = live.with_extension("previous");

@@ -515,6 +515,44 @@ fn cutover_links_packages_and_replacing_one_keeps_the_live_export() {
 
 #[cfg(unix)]
 #[test]
+fn cutover_with_new_dates_keeps_the_displaced_export_for_one_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let deb = tmp.path().join("dates_1.0-1_amd64.deb");
+    write_deb(&deb, "dates", "1.0-1", "amd64");
+    arx_ok(&[
+        "init",
+        tmp.path().join("repo").to_str().unwrap(),
+        "--no-key",
+    ]);
+    arx_ok(&[
+        "add",
+        deb.to_str().unwrap(),
+        "--root",
+        tmp.path().join("repo").to_str().unwrap(),
+    ]);
+    // A live path without a directory is relative to the working directory.
+    let cutover = || {
+        std::thread::sleep(Duration::from_secs(1));
+        let status = common::arx_command()
+            .current_dir(tmp.path())
+            .args(["cutover", "--root", "repo", "--apt-live", "deb"])
+            .args(["--staging-dir", "cutovers", "--keep-cutovers", "0"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::canonicalize(tmp.path().join("deb")).unwrap()
+    };
+    let first = cutover();
+    let second = cutover();
+    assert_ne!(first, second, "apt must serve the new dates");
+    assert!(first.exists(), "mirrors may still be reading it");
+    let third = cutover();
+    assert!(!first.exists());
+    assert!(second.exists() && third.exists());
+}
+
+#[cfg(unix)]
+#[test]
 fn cutover_without_changes_keeps_live_and_rollback() {
     let tmp = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("repo");

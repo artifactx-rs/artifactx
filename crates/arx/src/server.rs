@@ -1150,7 +1150,7 @@ fn ingest(
             let repo = client_scope_name(&repo, "yum repo")?;
             let yum = st.cfg.checked_yum_base(&st.root)?;
             std::fs::create_dir_all(&yum).with_context(|| format!("creating {}", yum.display()))?;
-            let tmp = yum.join(format!(".incoming-{filename}"));
+            let tmp = yum.join(format!(".{filename}.incoming-{}", std::process::id()));
             std::fs::write(&tmp, &body).context("writing uploaded .rpm")?;
             let arch = {
                 let mut r = crate::createrepo_rs::rpm::RpmReader::open(&tmp)
