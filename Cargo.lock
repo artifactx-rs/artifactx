@@ -243,6 +243,7 @@ dependencies = [
  "md-5",
  "rpm",
  "serde",
+ "sha1",
  "sha2",
  "tar",
  "tempfile",

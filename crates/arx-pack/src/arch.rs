@@ -28,34 +28,37 @@ pub fn build_arch_pkg(manifest: &Manifest, out_dir: &Path) -> Result<PathBuf> {
     let install = render_install_script(manifest)?;
     let mtree = render_mtree(&payload, &pkginfo, &buildinfo, install.as_deref(), epoch)?;
 
-    let mut tar_bytes = Vec::new();
-    {
-        let mut tar = tar::Builder::new(&mut tar_bytes);
-        tar.mode(tar::HeaderMode::Deterministic);
-        append_bytes(&mut tar, ".BUILDINFO", buildinfo.as_bytes(), 0o644, epoch)?;
-        append_bytes(&mut tar, ".MTREE", &mtree, 0o644, epoch)?;
-        append_bytes(&mut tar, ".PKGINFO", pkginfo.as_bytes(), 0o644, epoch)?;
-        if let Some(install) = install {
-            append_bytes(&mut tar, ".INSTALL", install.as_bytes(), 0o644, epoch)?;
-        }
-
-        for (rel, mode) in arch_dirs(&payload) {
-            append_dir(&mut tar, &rel, mode, epoch)?;
-        }
-        for file in &payload.files {
-            append_bytes(&mut tar, &file.rel, &file.data, file.mode, epoch)?;
-        }
-        tar.finish().context("finishing Arch package tar")?;
+    let mut tar = tar::Builder::new(zstd_encoder().context("starting zstd")?);
+    tar.mode(tar::HeaderMode::Deterministic);
+    append_bytes(&mut tar, ".BUILDINFO", buildinfo.as_bytes(), 0o644, epoch)?;
+    append_bytes(&mut tar, ".MTREE", &mtree, 0o644, epoch)?;
+    append_bytes(&mut tar, ".PKGINFO", pkginfo.as_bytes(), 0o644, epoch)?;
+    if let Some(install) = install {
+        append_bytes(&mut tar, ".INSTALL", install.as_bytes(), 0o644, epoch)?;
     }
 
-    let body = zstd::stream::encode_all(tar_bytes.as_slice(), 19)
+    for (rel, mode) in arch_dirs(&payload) {
+        append_dir(&mut tar, &rel, mode, epoch)?;
+    }
+    for file in &payload.files {
+        append_bytes(&mut tar, &file.rel, &file.data, file.mode, epoch)?;
+    }
+    let body = tar
+        .into_inner()
+        .and_then(|encoder| encoder.finish())
         .context("compressing Arch package with zstd")?;
-    std::fs::create_dir_all(out_dir)
-        .with_context(|| format!("creating output dir {}", out_dir.display()))?;
+
     let filename = format!("{}-{}-{}.pkg.tar.zst", manifest.name, full_version, arch);
-    let out_path = out_dir.join(&filename);
-    std::fs::write(&out_path, &body).with_context(|| format!("writing {}", out_path.display()))?;
-    Ok(out_path)
+    crate::write_package(out_dir, &filename, |path| Ok(std::fs::write(path, &body)?))
+}
+
+/// Compress on up to four cores, because each one needs more memory.
+/// The output does not depend on how many there are.
+fn zstd_encoder() -> std::io::Result<zstd::stream::Encoder<'static, Vec<u8>>> {
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(4) as u32);
+    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;
+    encoder.multithread(workers)?;
+    Ok(encoder)
 }
 
 fn validate_arch_identity(manifest: &Manifest) -> Result<()> {

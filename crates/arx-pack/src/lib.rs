@@ -62,6 +62,18 @@ pub use manifest::{CargoManifestOptions, DirEntry, FileEntry, Manifest, Scripts}
 pub use nix::build_nix;
 pub use rpm::build_rpm;
 
+/// The manifest asks for something that this package format has no way to express.
+#[derive(Debug)]
+pub struct Unsupported(String);
+
+impl std::fmt::Display for Unsupported {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unsupported {}
+
 /// Resolve the reproducibility epoch for deterministic builds.
 ///
 /// Read the `SOURCE_DATE_EPOCH` env var (the reproducible-builds standard); if
@@ -105,6 +117,30 @@ pub(crate) struct ExpandedFile {
 pub(crate) struct ExpandedDir {
     pub rel: String,
     pub mode: u32,
+    /// Comes from `[[dirs]]`, not merely the parent of a packaged file.
+    pub explicit: bool,
+}
+
+/// Write a package under a temporary name and rename it when it is complete, so
+/// an interrupted build never leaves a broken package under the final name.
+pub(crate) fn write_package(
+    out_dir: &std::path::Path,
+    filename: &str,
+    write: impl FnOnce(&std::path::Path) -> Result<(), anyhow::Error>,
+) -> Result<std::path::PathBuf, anyhow::Error> {
+    use anyhow::Context;
+
+    std::fs::create_dir_all(out_dir)
+        .with_context(|| format!("creating output dir {}", out_dir.display()))?;
+    let out_path = out_dir.join(filename);
+    let tmp = out_dir.join(format!(".{filename}.tmp-{}", std::process::id()));
+    let result = write(&tmp)
+        .and_then(|()| Ok(std::fs::rename(&tmp, &out_path)?))
+        .with_context(|| format!("writing {}", out_path.display()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map(|()| out_path)
 }
 
 pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, anyhow::Error> {
@@ -113,7 +149,8 @@ pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, any
     use std::path::Path;
 
     let mut files = Vec::new();
-    let mut dirs: BTreeMap<String, u32> = BTreeMap::new();
+    // Directory -> (mode, explicit). An explicit entry wins over an implied parent.
+    let mut dirs: BTreeMap<String, (u32, bool)> = BTreeMap::new();
     let mut seen_files = BTreeSet::new();
     let marked_config_rels = config_rels(&manifest.config_files)?;
 
@@ -123,7 +160,7 @@ pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, any
         if !seen_files.insert(rel.clone()) {
             bail!("duplicate package destination {:?}", entry.dest);
         }
-        insert_parent_dirs(&mut dirs, &rel, 0o755);
+        insert_parent_dirs(&mut dirs, &rel);
         let data = std::fs::read(&entry.source)
             .with_context(|| format!("reading source file {}", entry.source))?;
         files.push(ExpandedFile {
@@ -141,8 +178,8 @@ pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, any
         let dest_rel = dest_to_rel(&entry.dest, "directory")?;
         let file_mode = entry.file_mode_bits()?;
         let dir_mode = entry.dir_mode_bits()?;
-        dirs.entry(with_trailing_slash(dest_rel.clone()))
-            .or_insert(dir_mode);
+        insert_parent_dirs(&mut dirs, &dest_rel);
+        insert_explicit_dir(&mut dirs, with_trailing_slash(dest_rel.clone()), dir_mode);
 
         let mut stack = vec![source.to_path_buf()];
         while let Some(dir) = stack.pop() {
@@ -169,14 +206,12 @@ pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, any
                 let rel_suffix = path_to_slash(relative)?;
                 let package_rel = join_rel(&dest_rel, &rel_suffix);
                 if ft.is_dir() {
-                    dirs.entry(with_trailing_slash(package_rel))
-                        .or_insert(dir_mode);
+                    insert_explicit_dir(&mut dirs, with_trailing_slash(package_rel), dir_mode);
                     stack.push(path);
                 } else if ft.is_file() {
                     if !seen_files.insert(package_rel.clone()) {
                         bail!("duplicate package destination {:?}", package_rel);
                     }
-                    insert_parent_dirs(&mut dirs, &package_rel, dir_mode);
                     let data = std::fs::read(&path)
                         .with_context(|| format!("reading source file {}", path.display()))?;
                     files.push(ExpandedFile {
@@ -209,7 +244,11 @@ pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, any
     files.sort_by(|a, b| a.rel.cmp(&b.rel));
     let dirs = dirs
         .into_iter()
-        .map(|(rel, mode)| ExpandedDir { rel, mode })
+        .map(|(rel, (mode, explicit))| ExpandedDir {
+            rel,
+            mode,
+            explicit,
+        })
         .collect();
     let payload = ExpandedPayload { files, dirs };
 
@@ -276,13 +315,20 @@ pub(crate) fn expand_payload(manifest: &Manifest) -> Result<ExpandedPayload, any
             .collect()
     }
 
-    fn insert_parent_dirs(dirs: &mut BTreeMap<String, u32>, rel: &str, mode: u32) {
+    fn insert_explicit_dir(dirs: &mut BTreeMap<String, (u32, bool)>, rel: String, mode: u32) {
+        let entry = dirs.entry(rel).or_insert((mode, true));
+        if !entry.1 {
+            *entry = (mode, true);
+        }
+    }
+
+    fn insert_parent_dirs(dirs: &mut BTreeMap<String, (u32, bool)>, rel: &str) {
         let mut accum = String::new();
         let parts: Vec<&str> = rel.split('/').collect();
         for part in &parts[..parts.len().saturating_sub(1)] {
             accum.push_str(part);
             accum.push('/');
-            dirs.entry(accum.clone()).or_insert(mode);
+            dirs.entry(accum.clone()).or_insert((0o755, false));
         }
     }
 

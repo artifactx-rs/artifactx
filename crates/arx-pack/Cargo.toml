@@ -19,8 +19,9 @@ ar.workspace = true
 tar.workspace = true
 flate2.workspace = true
 md-5.workspace = true
+sha1 = "0.10"
 sha2.workspace = true
-zstd.workspace = true
+zstd = { workspace = true, features = ["zstdmt"] }
 
 # Native .rpm assembly: the same crate createrepo_rs uses.
 rpm = { version = "0.25.1", default-features = false, features = ["payload", "gzip-compression"] }
