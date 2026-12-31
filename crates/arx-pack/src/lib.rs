@@ -62,8 +62,6 @@ pub use manifest::{CargoManifestOptions, DirEntry, FileEntry, Manifest, Scripts}
 pub use nix::build_nix;
 pub use rpm::build_rpm;
 
-/// Resolve the reproducibility epoch for deterministic builds.
-///
 /// The manifest asks for something that this package format has no way to express.
 #[derive(Debug)]
 pub struct Unsupported(String);
@@ -76,6 +74,8 @@ impl std::fmt::Display for Unsupported {
 
 impl std::error::Error for Unsupported {}
 
+/// Resolve the reproducibility epoch for deterministic builds.
+///
 /// Read the `SOURCE_DATE_EPOCH` env var (the reproducible-builds standard); if
 /// unset or unparseable, default to `0`. `.deb` (tar/ar/gzip mtimes), `.rpm`
 /// (`source_date` → BUILDTIME + payload mtime + signature timestamp), `.apk`
